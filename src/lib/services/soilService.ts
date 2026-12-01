@@ -95,6 +95,7 @@ export interface SoilAnalysisSummary {
   reportTitle: string
   unit: string | null
   methodLabel: string | null
+  excelSheet: string | null
   active: boolean
   pendingNote: string | null
   matrixIds: string[]
@@ -115,6 +116,7 @@ export async function listSoilAnalyses(
     reportTitle: row.report_title,
     unit: row.unit,
     methodLabel: row.method_label,
+    excelSheet: row.excel_sheet,
     active: row.active,
     pendingNote: row.pending_note,
     matrixIds: (row.soil_analysis_matrices || []).map((link) => link.matrix_id),

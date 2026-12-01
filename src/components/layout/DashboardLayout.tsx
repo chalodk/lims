@@ -29,6 +29,7 @@ import {
   FileSpreadsheet,
   Building2,
   Eraser,
+  ListChecks,
 } from 'lucide-react'
 import SidebarBrand from '@/components/branding/SidebarBrand'
 import { useAppBranding } from '@/contexts/AppBrandingContext'
@@ -58,7 +59,9 @@ const PAGE_TITLES: Record<string, string> = {
   '/suelo': 'Muestras',
   '/suelo/nueva': 'Nueva muestra',
   '/suelo/importar': 'Importar resultados',
+  '/suelo/catalogo': 'Catálogo',
   '/suelo/informes': 'Informes',
+  '/admin/suelo/catalogo': 'Catálogo suelo',
   '/suelo/informes/nuevo': 'Crear informe',
   '/estadisticas': 'Estadísticas',
   '/admin/companies': 'Compañías',
@@ -95,6 +98,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       { name: 'Resultados', href: '/results', icon: FlaskConical, roles: ['admin', 'validador', 'comun'] },
       { name: 'Muestras', href: '/suelo', icon: TestTube, roles: ['admin', 'validador', 'comun'] },
       { name: 'Importar resultados', href: '/suelo/importar', icon: FileSpreadsheet, roles: ['admin', 'validador', 'comun'] },
+      { name: 'Catálogo', href: '/suelo/catalogo', icon: ListChecks, roles: ['admin'] },
       { name: 'Informes', href: '/suelo/informes', icon: FileText, roles: ['admin', 'validador', 'comun', 'consumidor'] },
       { name: 'Clientes', href: '/clients', icon: Users, roles: ['admin', 'validador', 'comun'] },
       { name: 'Informes', href: '/reports', icon: FileText, roles: ['admin', 'validador', 'comun', 'consumidor', 'csx'] },
@@ -110,6 +114,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
       { name: 'Uso', href: '/admin/uso', icon: Activity, roles: ['csx'] },
       { name: 'Features', href: '/admin/features', icon: SlidersHorizontal, roles: ['csx'] },
       { name: 'Verticales', href: '/admin/verticals', icon: Layers, roles: ['csx'] },
+      { name: 'Catálogo suelo', href: '/admin/suelo/catalogo', icon: ListChecks, roles: ['csx'] },
       { name: 'Logos', href: '/admin/branding', icon: ImageIcon, roles: ['csx'] },
     ],
     []
