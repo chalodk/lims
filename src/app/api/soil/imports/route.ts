@@ -18,6 +18,7 @@ const MAX_WORKBOOK_BYTES = 25 * 1024 * 1024
 const MAX_PREVIEW_RESULTS = 2000
 
 export const runtime = 'nodejs'
+export const maxDuration = 60
 
 /**
  * POST /api/soil/imports (multipart: file, mode=preview|commit)

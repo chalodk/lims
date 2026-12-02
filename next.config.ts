@@ -4,6 +4,10 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: false,
   },
+  experimental: {
+    // El middleware copia el body. Sin este tope, una planilla de más de 10 MB llega cortada.
+    middlewareClientMaxBodySize: '25mb',
+  },
   images: {
     remotePatterns: [
       {

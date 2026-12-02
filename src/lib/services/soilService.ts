@@ -9,6 +9,17 @@ import type { ReportPayloadAnalysis, ReportPayloadSampleInput } from '@/lib/soil
 import { soilAnalysisReportSet } from '@/lib/soil/sheetLayouts'
 import type { SoilSampledBy } from '@/lib/soil/sampleIntake'
 
+/** Cada escritura cabe en el tiempo de Postgres y en el tope de filas que devuelve la API. */
+const SOIL_WRITE_BATCH_SIZE = 400
+
+function writeBatches<T>(items: T[]): T[][] {
+  const batches: T[][] = []
+  for (let start = 0; start < items.length; start += SOIL_WRITE_BATCH_SIZE) {
+    batches.push(items.slice(start, start + SOIL_WRITE_BATCH_SIZE))
+  }
+  return batches
+}
+
 type RoleJoin = { name: string } | { name: string }[] | null
 
 function soilAccessDependencies(supabase: SupabaseServerClient, userId: string) {
@@ -199,27 +210,32 @@ export async function createImportedSoilSamples(
   }
 ): Promise<Map<string, string>> {
   if (input.codes.length === 0) return new Map()
-  const { data, error } = await supabase
-    .from('soil_samples')
-    .insert(
-      input.codes.map((code) => ({
-        company_id: input.companyId,
-        client_id: input.clientId,
-        code,
-        received_at: input.receivedAt,
-        sampled_at: input.sampledAt,
-        sampled_by: input.sampledBy,
-        created_by: input.createdBy,
-      }))
-    )
-    .select('id, code')
-  if (error) throw new Error(error.code === '23505' ? 'DUPLICATE_SAMPLE' : error.message)
-  return new Map((data || []).map((row) => [row.code as string, row.id as string]))
+  const createdSampleIds = new Map<string, string>()
+  for (const codes of writeBatches(input.codes)) {
+    const { data, error } = await supabase
+      .from('soil_samples')
+      .insert(
+        codes.map((code) => ({
+          company_id: input.companyId,
+          client_id: input.clientId,
+          code,
+          received_at: input.receivedAt,
+          sampled_at: input.sampledAt,
+          sampled_by: input.sampledBy,
+          created_by: input.createdBy,
+        }))
+      )
+      .select('id, code')
+    if (error) throw new Error(error.code === '23505' ? 'DUPLICATE_SAMPLE' : error.message)
+    for (const row of data || []) createdSampleIds.set(row.code as string, row.id as string)
+  }
+  return createdSampleIds
 }
 
 /**
  * Crea las submuestras que faltan, guarda los resultados (una fila por submuestra y análisis)
- * y recalcula el estado de cada muestra tocada.
+ * y deja en análisis cada muestra tocada.
+ * Las escrituras van en lotes: una sola llamada con miles de filas supera el tiempo de Postgres y responde 500.
  */
 export async function commitSoilResults(
   supabase: SupabaseServerClient,
@@ -238,10 +254,10 @@ export async function commitSoilResults(
   }
 
   const subsampleIdByKey = new Map<string, string>()
-  if (missingSubsamples.size > 0) {
+  for (const missingBatch of writeBatches([...missingSubsamples.values()])) {
     const { data: createdSubsamples, error: subsampleError } = await supabase
       .from('soil_subsamples')
-      .upsert([...missingSubsamples.values()], { onConflict: 'sample_id,number' })
+      .upsert(missingBatch, { onConflict: 'sample_id,number' })
       .select('id, sample_id, number')
     if (subsampleError) throw new Error(subsampleError.message)
     for (const subsample of createdSubsamples || []) {
@@ -249,59 +265,56 @@ export async function commitSoilResults(
     }
   }
 
-  const resultRows = plannedResults.map((result) => ({
-    subsample_id:
-      result.subsampleId ?? subsampleIdByKey.get(`${result.sampleId}|${result.subsampleNumber}`)!,
-    analysis_id: result.analysisId,
-    value_numeric: result.valueNumeric,
-    value_qualifier: result.valueQualifier,
-    value_text: result.valueText,
-    raw_value: result.rawValue,
-    unit: result.unit,
-    basis: result.basis,
-    import_id: importId,
-    updated_at: new Date().toISOString(),
-  }))
+  const resultRowsByKey = new Map<string, {
+    subsample_id: string
+    analysis_id: string
+    value_numeric: number | null
+    value_qualifier: string | null
+    value_text: string | null
+    raw_value: string
+    unit: string | null
+    basis: string | null
+    import_id: string
+    updated_at: string
+  }>()
+  const updatedAt = new Date().toISOString()
+  for (const result of plannedResults) {
+    const subsampleId =
+      result.subsampleId ?? subsampleIdByKey.get(`${result.sampleId}|${result.subsampleNumber}`)
+    if (!subsampleId) throw new Error(`No se pudo crear la submuestra ${result.sampleCode}-${result.subsampleNumber}`)
+    const resultKey = `${subsampleId}|${result.analysisId}`
+    if (resultRowsByKey.has(resultKey)) continue
+    resultRowsByKey.set(resultKey, {
+      subsample_id: subsampleId,
+      analysis_id: result.analysisId,
+      value_numeric: result.valueNumeric,
+      value_qualifier: result.valueQualifier,
+      value_text: result.valueText,
+      raw_value: result.rawValue,
+      unit: result.unit,
+      basis: result.basis,
+      import_id: importId,
+      updated_at: updatedAt,
+    })
+  }
 
-  if (resultRows.length > 0) {
+  for (const resultBatch of writeBatches([...resultRowsByKey.values()])) {
     const { error: resultError } = await supabase
       .from('soil_results')
-      .upsert(resultRows, { onConflict: 'subsample_id,analysis_id' })
+      .upsert(resultBatch, { onConflict: 'subsample_id,analysis_id' })
     if (resultError) throw new Error(resultError.message)
   }
 
   const touchedSampleIds = [...new Set(plannedResults.map((result) => result.sampleId).filter((sampleId): sampleId is string => !!sampleId))]
-  for (const sampleId of touchedSampleIds) {
-    await refreshSoilSampleStatus(supabase, sampleId)
+  for (const sampleIds of writeBatches(touchedSampleIds)) {
+    const { error: updateError } = await supabase
+      .from('soil_samples')
+      .update({ status: 'in_analysis' })
+      .in('id', sampleIds)
+    if (updateError) throw new Error(updateError.message)
   }
 
-  return { savedResultCount: resultRows.length, touchedSampleCount: touchedSampleIds.length }
-}
-
-type SampleProgressRow = {
-  soil_subsamples: { soil_results: { id: string }[] | null }[] | null
-}
-
-/** En análisis en cuanto la muestra tiene algún resultado. */
-export async function refreshSoilSampleStatus(
-  supabase: SupabaseServerClient,
-  sampleId: string
-): Promise<void> {
-  const { data, error } = await supabase
-    .from('soil_samples')
-    .select('soil_subsamples(soil_results(id))')
-    .eq('id', sampleId)
-    .single()
-  if (error || !data) throw new Error(error?.message || 'Muestra no encontrada')
-
-  const progress = data as unknown as SampleProgressRow
-  const resultCount = (progress.soil_subsamples || []).reduce(
-    (total, subsample) => total + (subsample.soil_results || []).length,
-    0
-  )
-  const status = resultCount > 0 ? 'in_analysis' : 'received'
-  const { error: updateError } = await supabase.from('soil_samples').update({ status }).eq('id', sampleId)
-  if (updateError) throw new Error(updateError.message)
+  return { savedResultCount: resultRowsByKey.size, touchedSampleCount: touchedSampleIds.length }
 }
 
 type ReportResultRow = {
