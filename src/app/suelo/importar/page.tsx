@@ -109,12 +109,16 @@ export default function SoilImportPage() {
     formData.append('sampled_by', sampledBy)
     if (clientId) formData.append('client_id', clientId)
     const response = await fetch('/api/soil/imports', { method: 'POST', body: formData })
-    const data = await response.json()
+    const data = await response.json().catch(() => null)
     if (!response.ok) {
-      const firstIssue = (data.issues as ImportIssue[] | undefined)?.[0]
-      throw new Error(
-        firstIssue ? `${data.error}. ${formatIssueLocation(firstIssue)}: ${firstIssue.message}` : data.error
-      )
+      const firstIssue = (data?.issues as ImportIssue[] | undefined)?.[0]
+      const details = typeof data?.details === 'string' && data.details ? data.details : null
+      const message = firstIssue
+        ? `${data.error}. ${formatIssueLocation(firstIssue)}: ${firstIssue.message}`
+        : details
+          ? `${data.error}. ${details}`
+          : data?.error || `El servidor respondió ${response.status} al leer la planilla`
+      throw new Error(message)
     }
     return data
   }
