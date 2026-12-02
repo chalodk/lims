@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { withAuth } from '@/lib/auth/api-auth'
 import { requireSoilLab } from '@/lib/services/soilService'
-import { createSoilSampleSchema } from '@/lib/soil/sampleIntake'
+import { createSoilSampleSchema, DEFAULT_SOIL_SAMPLE_CONDITION } from '@/lib/soil/sampleIntake'
 
 type SoilSampleListRow = {
   id: string
@@ -102,6 +102,7 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
         received_at: sampleInput.received_at,
         sampled_at: sampleInput.sampled_at,
         sampled_by: sampleInput.sampled_by,
+        condition: DEFAULT_SOIL_SAMPLE_CONDITION,
         notes: sampleInput.notes || null,
         created_by: user.id,
       })
