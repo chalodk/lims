@@ -9,6 +9,12 @@ export const SOIL_SAMPLED_BY_LABELS: Record<SoilSampledBy, string> = {
   lab: 'Laboratorio',
 }
 
+/**
+ * Condición con que se registra una muestra nueva. La columna soil_samples.condition es NOT NULL
+ * sin valor por defecto, así que cada insert debe enviarla.
+ */
+export const DEFAULT_SOIL_SAMPLE_CONDITION = 'apta'
+
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
 export function todayIsoDate(): string {

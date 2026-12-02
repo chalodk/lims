@@ -7,7 +7,7 @@ import type {
 } from '@/lib/soil/importPreview'
 import type { ReportPayloadAnalysis, ReportPayloadSampleInput } from '@/lib/soil/reportPayload'
 import { soilAnalysisReportSet } from '@/lib/soil/sheetLayouts'
-import type { SoilSampledBy } from '@/lib/soil/sampleIntake'
+import { DEFAULT_SOIL_SAMPLE_CONDITION, type SoilSampledBy } from '@/lib/soil/sampleIntake'
 
 type RoleJoin = { name: string } | { name: string }[] | null
 
@@ -209,6 +209,7 @@ export async function createImportedSoilSamples(
         received_at: input.receivedAt,
         sampled_at: input.sampledAt,
         sampled_by: input.sampledBy,
+        condition: DEFAULT_SOIL_SAMPLE_CONDITION,
         created_by: input.createdBy,
       }))
     )
