@@ -198,6 +198,16 @@ export default function CreateReportModal({ isOpen, onClose, onSuccess }: Create
     })
   }
 
+  const allResultsSelected = results.length > 0 && selectedResults.length === results.length
+
+  const toggleSelectAllResults = () => {
+    if (allResultsSelected) {
+      setSelectedResults([])
+    } else {
+      setSelectedResults(results.map((r) => r.id))
+    }
+  }
+
   /**
    * Retorna los tipos de analisis disponibles para un test_area,
    * combinando el registro estatico con los tipos en BD.
@@ -491,52 +501,66 @@ export default function CreateReportModal({ isOpen, onClose, onSuccess }: Create
                   No hay resultados validados disponibles para este cliente
                 </div>
               ) : (
-                <div className="max-h-64 overflow-y-auto rounded-lg border border-gray-200 bg-white">
-                  <div className="divide-y divide-gray-100">
-                    {results.map((result) => (
-                      <div
-                        key={result.id}
-                        className="px-4 py-3 transition-colors hover:bg-gray-50"
-                      >
-                        <label className="flex cursor-pointer items-start">
-                          <div className="mt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => toggleResultSelection(result.id)}
-                              className="text-green-700"
-                            >
-                              {selectedResults.includes(result.id) ? (
-                                <CheckSquare className="h-5 w-5" />
-                              ) : (
-                                <Square className="h-5 w-5" />
-                              )}
-                            </button>
-                          </div>
-                          <div className="ml-3 flex-1">
-                            <div className="font-medium text-foreground">
-                              Muestra: {result.samples?.code || 'N/A'}
-                              {!result.samples && (
-                                <span className="ml-2 text-xs text-red-500">
-                                  (No sample data)
-                                </span>
-                              )}
+                <div className="rounded-lg border border-gray-200 bg-white">
+                  <div className="flex items-center justify-between border-b border-gray-200 bg-gray-50 px-4 py-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      {selectedResults.length} de {results.length} seleccionado(s)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={toggleSelectAllResults}
+                      className="text-xs font-medium text-green-700 hover:text-green-800"
+                    >
+                      {allResultsSelected ? 'Quitar selección' : 'Seleccionar todos'}
+                    </button>
+                  </div>
+                  <div className="max-h-64 overflow-y-auto">
+                    <div className="divide-y divide-gray-100">
+                      {results.map((result) => (
+                        <div
+                          key={result.id}
+                          className="px-4 py-3 transition-colors hover:bg-gray-50"
+                        >
+                          <label className="flex cursor-pointer items-start">
+                            <div className="mt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => toggleResultSelection(result.id)}
+                                className="text-green-700"
+                              >
+                                {selectedResults.includes(result.id) ? (
+                                  <CheckSquare className="h-5 w-5" />
+                                ) : (
+                                  <Square className="h-5 w-5" />
+                                )}
+                              </button>
                             </div>
-                            <div className="text-sm text-muted-foreground">
-                              {result.samples?.species}{' '}
-                              {result.samples?.variety && `- ${result.samples.variety}`}
+                            <div className="ml-3 flex-1">
+                              <div className="font-medium text-foreground">
+                                Muestra: {result.samples?.code || 'N/A'}
+                                {!result.samples && (
+                                  <span className="ml-2 text-xs text-red-500">
+                                    (No sample data)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-sm text-muted-foreground">
+                                {result.samples?.species}{' '}
+                                {result.samples?.variety && `- ${result.samples.variety}`}
+                              </div>
+                              <div className="mt-1 text-sm text-muted-foreground">
+                                Área: {result.test_area || 'N/A'} | Patógeno:{' '}
+                                {result.pathogen_identified || 'N/A'} | Severidad:{' '}
+                                {result.severity || 'N/A'}
+                              </div>
+                              <div className="mt-1 text-xs text-muted-foreground">
+                                {new Date(result.created_at).toLocaleDateString('es-ES')}
+                              </div>
                             </div>
-                            <div className="mt-1 text-sm text-muted-foreground">
-                              Área: {result.test_area || 'N/A'} | Patógeno:{' '}
-                              {result.pathogen_identified || 'N/A'} | Severidad:{' '}
-                              {result.severity || 'N/A'}
-                            </div>
-                            <div className="mt-1 text-xs text-muted-foreground">
-                              {new Date(result.created_at).toLocaleDateString('es-ES')}
-                            </div>
-                          </div>
-                        </label>
-                      </div>
-                    ))}
+                          </label>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}
