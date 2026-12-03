@@ -29,6 +29,26 @@ import { FormSection, Field } from '@/components/ui/form-section'
 import { fieldClassName } from '@/components/ui/form-field-styles'
 import { cn } from '@/lib/utils'
 
+function formatErrorMessage(error: unknown): string {
+  if (!error) return 'Error desconocido'
+  if (typeof error === 'string') return error
+  if (error instanceof Error) return error.message
+  if (typeof error === 'object') {
+    const e = error as Record<string, unknown>
+    const parts: string[] = []
+    if (typeof e.message === 'string') parts.push(e.message)
+    if (typeof e.details === 'string') parts.push(e.details)
+    if (typeof e.hint === 'string') parts.push(e.hint)
+    if (parts.length > 0) return parts.join(' — ')
+    try {
+      return JSON.stringify(error)
+    } catch {
+      return 'Error desconocido'
+    }
+  }
+  return 'Error desconocido'
+}
+
 interface CreateReportModalProps {
   isOpen: boolean
   onClose: () => void
@@ -350,7 +370,7 @@ export default function CreateReportModal({ isOpen, onClose, onSuccess }: Create
       onClose()
     } catch (error) {
       console.error('Error creating report:', error)
-      alert('Error al crear el informe. Por favor, intente nuevamente.')
+      alert(`Error al crear el informe: ${formatErrorMessage(error)}`)
     } finally {
       setIsCreating(false)
     }
