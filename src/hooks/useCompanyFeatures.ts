@@ -6,6 +6,7 @@ import {
   type FeatureFlagKey,
   type ResolvedFeatureFlags,
 } from '@/config/featureFlags'
+import { cachedJson } from '@/lib/http/cachedJson'
 
 export function useCompanyFeatures(enabled = true) {
   const [flags, setFlags] = useState<ResolvedFeatureFlags>(() => resolveCompanyFeatures())
@@ -21,12 +22,13 @@ export function useCompanyFeatures(enabled = true) {
     setIsLoading(true)
     setError(null)
     try {
-      const response = await fetch('/api/features')
-      const data = await response.json()
-      if (!response.ok) {
-        throw new Error(data.error || 'Error al cargar features')
-      }
-      setFlags(data.flags as ResolvedFeatureFlags)
+      const data = await cachedJson<{ flags: ResolvedFeatureFlags; companyId?: string | null }>(
+        '/api/features',
+        '/api/features',
+        undefined,
+        'Error al cargar features'
+      )
+      setFlags(data.flags)
       setCompanyId(typeof data.companyId === 'string' ? data.companyId : null)
     } catch (err) {
       setFlags(resolveCompanyFeatures())

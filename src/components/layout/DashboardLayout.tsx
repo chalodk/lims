@@ -71,6 +71,25 @@ const PAGE_TITLES: Record<string, string> = {
   '/settings': 'Configuración',
 }
 
+function NavSkeleton({ collapsed }: { collapsed?: boolean }) {
+  return (
+    <>
+      {Array.from({ length: 8 }).map((_, index) => (
+        <div
+          key={index}
+          className={cn(
+            'flex items-center gap-3 rounded-lg px-3 py-2',
+            collapsed && 'justify-center px-2'
+          )}
+        >
+          <div className="h-5 w-5 shrink-0 animate-pulse rounded bg-muted" />
+          {!collapsed && <div className="h-4 w-full max-w-[7rem] animate-pulse rounded bg-muted" />}
+        </div>
+      ))}
+    </>
+  )
+}
+
 export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [desktopCollapsed, setDesktopCollapsed] = useState(false)
@@ -120,18 +139,22 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     []
   )
 
-  const filteredNavigation = navigation.filter((item) => {
-    if (!item.roles.includes(userRole || 'consumidor')) return false
-    if (!isCsx && !isRouteAllowedForVertical(item.href, sessionVertical)) return false
-    if (
-      userRole === 'consumidor' &&
-      item.href === '/reports' &&
-      (!flags.producer_portal || featuresLoading)
-    ) {
-      return false
-    }
-    return true
-  })
+  const menuReady = userRole !== null && (isCsx || !verticalLoading)
+
+  const filteredNavigation = menuReady
+    ? navigation.filter((item) => {
+        if (!item.roles.includes(userRole!)) return false
+        if (!isCsx && !isRouteAllowedForVertical(item.href, sessionVertical)) return false
+        if (
+          userRole === 'consumidor' &&
+          item.href === '/reports' &&
+          (!flags.producer_portal || featuresLoading)
+        ) {
+          return false
+        }
+        return true
+      })
+    : []
 
   const pageTitle =
     PAGE_TITLES[pathname] ||
@@ -164,27 +187,31 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     onNavigate?: () => void
   }) => (
     <nav className={cn('flex flex-1 flex-col gap-1 overflow-y-auto px-2 py-4', collapsed && 'px-1.5')}>
-      {filteredNavigation.map((item) => {
-        const isActive = pathname === item.href
-        return (
-          <Link
-            key={item.name}
-            href={item.href}
-            title={collapsed ? item.name : undefined}
-            onClick={onNavigate}
-            className={cn(
-              'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
-              collapsed && 'justify-center px-2',
-              isActive
-                ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                : 'text-sidebar-foreground hover:bg-muted hover:text-foreground'
-            )}
-          >
-            <item.icon className="h-5 w-5 shrink-0" />
-            {!collapsed && <span className="truncate">{item.name}</span>}
-          </Link>
-        )
-      })}
+      {!menuReady ? (
+        <NavSkeleton collapsed={collapsed} />
+      ) : (
+        filteredNavigation.map((item) => {
+          const isActive = pathname === item.href
+          return (
+            <Link
+              key={item.name}
+              href={item.href}
+              title={collapsed ? item.name : undefined}
+              onClick={onNavigate}
+              className={cn(
+                'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                collapsed && 'justify-center px-2',
+                isActive
+                  ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                  : 'text-sidebar-foreground hover:bg-muted hover:text-foreground'
+              )}
+            >
+              <item.icon className="h-5 w-5 shrink-0" />
+              {!collapsed && <span className="truncate">{item.name}</span>}
+            </Link>
+          )
+        })
+      )}
     </nav>
   )
 
