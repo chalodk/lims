@@ -13,6 +13,19 @@ export function sampleIdsFromReportPayload(
   return sampleIds
 }
 
+/** Total de resultados incluidos en el informe, sumando todas las muestras y submuestras. */
+export function resultCountFromReportPayload(
+  payload: { samples?: Array<{ subsamples?: Array<{ results?: unknown[] }> }> } | null | undefined
+): number {
+  let count = 0
+  for (const sample of payload?.samples ?? []) {
+    for (const subsample of sample.subsamples ?? []) {
+      count += subsample.results?.length ?? 0
+    }
+  }
+  return count
+}
+
 /** Códigos actuales de soil_samples, en el orden de los ids del informe. */
 export function codesForSampleIds(
   sampleIds: readonly string[],

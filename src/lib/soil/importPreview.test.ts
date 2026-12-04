@@ -77,6 +77,38 @@ describe('buildSoilImportPreview', () => {
     assert.equal(preview.columnChecks[0].headerText, 'pH')
   })
 
+  it('marks results already loaded in the subsample and counts new vs existing', () => {
+    const preview = buildSoilImportPreview({
+      sheets: [
+        sheet('pH', {
+          1: phHeader,
+          2: { A: 1767, B: 1, C: 7.13, D: '1:2,5' },
+          3: { A: 1767, B: 2, C: 7.31, D: '1:2,5' },
+        }),
+      ],
+      catalog: phCatalog,
+      samples: [
+        sample({
+          code: '1767',
+          requestedAnalysisIds: ['ph-1-2.5'],
+          subsamples: [
+            { id: 'sub-1', number: 1, resultAnalysisIds: ['ph-1-2.5'] },
+          ],
+        }),
+      ],
+    })
+
+    assert.deepEqual(
+      preview.results.map((result) => [result.subsampleNumber, result.alreadyExists]),
+      [
+        [1, true],
+        [2, false],
+      ]
+    )
+    assert.equal(preview.newResultCount, 1)
+    assert.equal(preview.existingResultCount, 1)
+  })
+
   it('reports a discriminator that is not in the catalog', () => {
     const preview = buildSoilImportPreview({
       sheets: [sheet('pH', { 1: phHeader, 2: { A: 1767, B: 1, C: 7.3, D: 'Hasta saturación' } })],

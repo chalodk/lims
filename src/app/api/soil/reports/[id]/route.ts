@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { withAuth } from '@/lib/auth/api-auth'
 import type { SoilReportPayload } from '@/lib/soil/reportPayload'
 import { consumerCanSeeSoilReport, SOIL_REPORT_ANALYSIS_TYPE } from '@/lib/soil/soilReportRecord'
-import { loadLinkedClientIds, requireSoilReportAccess } from '@/lib/services/soilService'
+import { loadLinkedClientIds, requireSoilLab, requireSoilReportAccess } from '@/lib/services/soilService'
 
 type StoredReportDetail = {
   id: string
@@ -99,6 +99,52 @@ export const GET = withAuth(async (_request: NextRequest, { user, supabase, para
     return NextResponse.json(
       {
         error: 'Error al obtener el informe de suelo',
+        details: error instanceof Error ? error.message : 'Error desconocido',
+      },
+      { status: 500 }
+    )
+  }
+})
+
+/** DELETE /api/soil/reports/:id — solo admin. Borra el informe nuevo (reports) o el viejo (soil_reports). */
+export const DELETE = withAuth(async (_request: NextRequest, { user, supabase, params }) => {
+  try {
+    const access = await requireSoilLab(supabase, user.id)
+    if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
+    if (access.roleName !== 'admin') {
+      return NextResponse.json(
+        { error: 'Solo un administrador puede eliminar informes' },
+        { status: 403 }
+      )
+    }
+
+    const { id: reportId } = await (params as Promise<{ id: string }>)
+
+    const { data: storedDeleted, error: storedError } = await supabase
+      .from('reports')
+      .delete()
+      .eq('id', reportId)
+      .eq('company_id', access.companyId)
+      .eq('analysis_type', SOIL_REPORT_ANALYSIS_TYPE)
+      .select('id')
+    if (storedError) throw new Error(storedError.message)
+    if ((storedDeleted || []).length > 0) return NextResponse.json({ success: true })
+
+    const { data: legacyDeleted, error: legacyError } = await supabase
+      .from('soil_reports')
+      .delete()
+      .eq('id', reportId)
+      .eq('company_id', access.companyId)
+      .select('id')
+    if (legacyError) throw new Error(legacyError.message)
+    if ((legacyDeleted || []).length > 0) return NextResponse.json({ success: true })
+
+    return NextResponse.json({ error: 'Informe no encontrado' }, { status: 404 })
+  } catch (error) {
+    console.error('Error en DELETE /api/soil/reports/[id]:', error)
+    return NextResponse.json(
+      {
+        error: 'No se pudo eliminar el informe',
         details: error instanceof Error ? error.message : 'Error desconocido',
       },
       { status: 500 }

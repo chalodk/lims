@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileSpreadsheet, Loader2, Upload, XCircle } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, FileSpreadsheet, Loader2, Search, Upload, XCircle } from 'lucide-react'
 import DashboardLayout from '@/components/layout/DashboardLayout'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -50,6 +50,7 @@ interface PreviewResult {
   basis: string | null
   sheetName: string
   rowNumber: number
+  alreadyExists: boolean
 }
 
 interface ImportPreviewResponse {
@@ -59,6 +60,8 @@ interface ImportPreviewResponse {
   newSampleCodes: string[]
   ignoredRowCount: number
   resultCount: number
+  newResultCount: number
+  existingResultCount: number
   sampleSummaries: { sampleId: string | null; sampleCode: string; resultCount: number; subsampleCount: number }[]
   results: PreviewResult[]
 }
@@ -84,6 +87,8 @@ export default function SoilImportPage() {
   const [isCommitting, setIsCommitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [commitMessage, setCommitMessage] = useState<string | null>(null)
+  const [resultFilter, setResultFilter] = useState('')
+  const [columnChecksExpanded, setColumnChecksExpanded] = useState(false)
 
   useEffect(() => {
     const loadClients = async () => {
@@ -123,6 +128,8 @@ export default function SoilImportPage() {
     setError(null)
     setCommitMessage(null)
     setPreview(null)
+    setResultFilter('')
+    setColumnChecksExpanded(false)
     setIsPreviewing(true)
     try {
       setPreview(await sendWorkbook('preview'))
@@ -152,6 +159,11 @@ export default function SoilImportPage() {
 
   const errorIssues = preview?.issues.filter((issue) => issue.severity === 'error') ?? []
   const warningIssues = preview?.issues.filter((issue) => issue.severity === 'warning') ?? []
+  const filteredResults =
+    preview?.results.filter((result) => {
+      const query = resultFilter.trim().toLowerCase()
+      return !query || result.sampleCode.toLowerCase().includes(query)
+    }) ?? []
 
   return (
     <DashboardLayout>
@@ -203,8 +215,9 @@ export default function SoilImportPage() {
 
         {preview ? (
           <>
-            <div className="grid gap-3 sm:grid-cols-4">
-              <SummaryTile label="Resultados a guardar" value={preview.resultCount} />
+            <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <SummaryTile label="Resultados nuevos" value={preview.newResultCount} tone={preview.newResultCount > 0 ? 'new' : 'neutral'} />
+              <SummaryTile label="Se actualizarán" value={preview.existingResultCount} tone={preview.existingResultCount > 0 ? 'muted' : 'neutral'} />
               <SummaryTile label="Muestras" value={preview.sampleSummaries.length} />
               <SummaryTile label="Errores" value={errorIssues.length} tone={errorIssues.length ? 'error' : 'neutral'} />
               <SummaryTile label="Advertencias" value={warningIssues.length} tone={warningIssues.length ? 'warning' : 'neutral'} />
@@ -219,6 +232,78 @@ export default function SoilImportPage() {
             ) : null}
             {warningIssues.length > 0 ? (
               <IssueList title="Advertencias" issues={warningIssues} tone="warning" />
+            ) : null}
+
+            {preview.results.length > 0 ? (
+              <Card className="overflow-hidden">
+                <div className="border-b border-gray-100 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-sm font-medium">
+                      Vista previa de resultados
+                      {preview.results.length < preview.resultCount
+                        ? ` (primeros ${preview.results.length} de ${preview.resultCount})`
+                        : ''}
+                    </span>
+                    <div className="relative w-full sm:w-64">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type="search"
+                        value={resultFilter}
+                        onChange={(event) => setResultFilter(event.target.value)}
+                        placeholder="Filtrar por muestra"
+                        className={`${fieldClassName} pl-9`}
+                        aria-label="Filtrar por muestra"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="max-h-[28rem] overflow-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Muestra</TableHead>
+                        <TableHead>Submuestra</TableHead>
+                        <TableHead>Análisis</TableHead>
+                        <TableHead>Valor</TableHead>
+                        <TableHead>Unidad</TableHead>
+                        <TableHead>Base</TableHead>
+                        <TableHead>Origen</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredResults.map((result) => (
+                        <TableRow key={`${result.sampleCode}-${result.subsampleNumber}-${result.analysisId}`}>
+                          <TableCell>{result.sampleCode}</TableCell>
+                          <TableCell>{result.subsampleNumber}</TableCell>
+                          <TableCell>
+                            {result.analysisTitle}
+                            {result.alreadyExists ? (
+                              <span className="block text-xs text-amber-700">Se actualizará</span>
+                            ) : result.createsSample ? (
+                              <span className="block text-xs text-muted-foreground">Muestra nueva</span>
+                            ) : (
+                              <span className="block text-xs text-green-700">Nuevo</span>
+                            )}
+                          </TableCell>
+                          <TableCell title={`Celda: ${result.rawValue}`}>{formatSoilResultValue(result)}</TableCell>
+                          <TableCell>{result.unit ?? '—'}</TableCell>
+                          <TableCell>{result.basis ?? '—'}</TableCell>
+                          <TableCell className="text-muted-foreground">
+                            {result.sheetName}, fila {result.rowNumber}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                      {filteredResults.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                            Ningún resultado coincide con esa muestra
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                    </TableBody>
+                  </Table>
+                </div>
+              </Card>
             ) : null}
 
             {preview.newSampleCodes.length > 0 ? (
@@ -287,79 +372,42 @@ export default function SoilImportPage() {
 
             {preview.columnChecks.length > 0 ? (
               <Card className="overflow-hidden">
-                <div className="border-b border-gray-100 px-4 py-3 text-sm font-medium">
+                <button
+                  type="button"
+                  onClick={() => setColumnChecksExpanded((prev) => !prev)}
+                  className="flex w-full items-center gap-2 border-b border-gray-100 px-4 py-3 text-sm font-medium"
+                >
                   Columnas leídas (confirma que el encabezado corresponde al análisis)
-                </div>
-                <div className="max-h-80 overflow-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Análisis</TableHead>
-                        <TableHead>Pestaña</TableHead>
-                        <TableHead>Columna</TableHead>
-                        <TableHead>Encabezado en la planilla</TableHead>
-                        <TableHead className="text-right">Resultados</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {preview.columnChecks.map((columnCheck) => (
-                        <TableRow key={columnCheck.analysisId}>
-                          <TableCell>{columnCheck.reportTitle}</TableCell>
-                          <TableCell>{columnCheck.sheetName}</TableCell>
-                          <TableCell>{columnCheck.column}</TableCell>
-                          <TableCell className="text-muted-foreground">{columnCheck.headerText ?? '—'}</TableCell>
-                          <TableCell className="text-right">{columnCheck.resultCount}</TableCell>
+                  <ChevronDown
+                    className={`ml-auto h-4 w-4 transition-transform ${columnChecksExpanded ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {columnChecksExpanded ? (
+                  <div className="max-h-80 overflow-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Análisis</TableHead>
+                          <TableHead>Pestaña</TableHead>
+                          <TableHead>Columna</TableHead>
+                          <TableHead>Encabezado en la planilla</TableHead>
+                          <TableHead className="text-right">Resultados</TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </Card>
-            ) : null}
-
-            {preview.results.length > 0 ? (
-              <Card className="overflow-hidden">
-                <div className="border-b border-gray-100 px-4 py-3 text-sm font-medium">
-                  Vista previa de resultados
-                  {preview.results.length < preview.resultCount
-                    ? ` (primeros ${preview.results.length} de ${preview.resultCount})`
-                    : ''}
-                </div>
-                <div className="max-h-[28rem] overflow-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Muestra</TableHead>
-                        <TableHead>Submuestra</TableHead>
-                        <TableHead>Análisis</TableHead>
-                        <TableHead>Valor</TableHead>
-                        <TableHead>Unidad</TableHead>
-                        <TableHead>Base</TableHead>
-                        <TableHead>Origen</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {preview.results.map((result) => (
-                        <TableRow key={`${result.sampleCode}-${result.subsampleNumber}-${result.analysisId}`}>
-                          <TableCell>{result.sampleCode}</TableCell>
-                          <TableCell>{result.subsampleNumber}</TableCell>
-                          <TableCell>
-                            {result.analysisTitle}
-                            {result.createsSample ? (
-                              <span className="block text-xs text-muted-foreground">Muestra nueva</span>
-                            ) : null}
-                          </TableCell>
-                          <TableCell title={`Celda: ${result.rawValue}`}>{formatSoilResultValue(result)}</TableCell>
-                          <TableCell>{result.unit ?? '—'}</TableCell>
-                          <TableCell>{result.basis ?? '—'}</TableCell>
-                          <TableCell className="text-muted-foreground">
-                            {result.sheetName}, fila {result.rowNumber}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
+                      </TableHeader>
+                      <TableBody>
+                        {preview.columnChecks.map((columnCheck) => (
+                          <TableRow key={columnCheck.analysisId}>
+                            <TableCell>{columnCheck.reportTitle}</TableCell>
+                            <TableCell>{columnCheck.sheetName}</TableCell>
+                            <TableCell>{columnCheck.column}</TableCell>
+                            <TableCell className="text-muted-foreground">{columnCheck.headerText ?? '—'}</TableCell>
+                            <TableCell className="text-right">{columnCheck.resultCount}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                ) : null}
               </Card>
             ) : null}
 
@@ -375,7 +423,9 @@ export default function SoilImportPage() {
                 className="gap-1"
               >
                 {isCommitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                Guardar {preview.resultCount} resultados
+                {preview.newResultCount === 0
+                  ? `Actualizar ${preview.existingResultCount} resultados`
+                  : `Guardar ${preview.newResultCount} resultados nuevos`}
               </Button>
             </div>
           </>
@@ -392,10 +442,18 @@ function SummaryTile({
 }: {
   label: string
   value: number
-  tone?: 'neutral' | 'error' | 'warning'
+  tone?: 'neutral' | 'error' | 'warning' | 'new' | 'muted'
 }) {
   const toneClassName =
-    tone === 'error' ? 'text-red-700' : tone === 'warning' ? 'text-amber-700' : 'text-foreground'
+    tone === 'error'
+      ? 'text-red-700'
+      : tone === 'warning'
+        ? 'text-amber-700'
+        : tone === 'new'
+          ? 'text-green-700'
+          : tone === 'muted'
+            ? 'text-muted-foreground'
+            : 'text-foreground'
   return (
     <Card className="p-4">
       <p className="text-xs text-muted-foreground">{label}</p>
@@ -405,22 +463,33 @@ function SummaryTile({
 }
 
 function IssueList({ title, issues, tone }: { title: string; issues: ImportIssue[]; tone: 'error' | 'warning' }) {
+  const [expanded, setExpanded] = useState(false)
   const Icon = tone === 'error' ? XCircle : AlertTriangle
   const toneClassName =
     tone === 'error' ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-800'
   return (
     <div className={`rounded-md border px-4 py-3 text-sm ${toneClassName}`}>
-      <p className="mb-2 flex items-center gap-1 font-medium">
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center gap-1 font-medium"
+      >
         <Icon className="h-4 w-4" />
-        {title}
-      </p>
-      <ul className="max-h-64 space-y-1 overflow-auto">
-        {issues.map((issue, issueIndex) => (
-          <li key={`${issue.code}-${issue.sheetName}-${issue.rowNumber}-${issueIndex}`}>
-            <span className="font-medium">{formatIssueLocation(issue)}:</span> {issue.message}
-          </li>
-        ))}
-      </ul>
+        <span>{title}</span>
+        <span className="ml-auto flex items-center gap-1 text-muted-foreground">
+          {issues.length}
+          <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        </span>
+      </button>
+      {expanded ? (
+        <ul className="mt-2 max-h-64 space-y-1 overflow-auto">
+          {issues.map((issue, issueIndex) => (
+            <li key={`${issue.code}-${issue.sheetName}-${issue.rowNumber}-${issueIndex}`}>
+              <span className="font-medium">{formatIssueLocation(issue)}:</span> {issue.message}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   )
 }

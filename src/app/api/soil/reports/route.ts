@@ -10,7 +10,7 @@ import {
   storedSoilPdfUrls,
 } from '@/lib/soil/soilReportRecord'
 import { loadLinkedClientIds, loadSoilReportSources, requireSoilLab, requireSoilReportAccess } from '@/lib/services/soilService'
-import { codesForSampleIds, sampleIdsFromReportPayload } from '@/lib/soil/reportSampleCodes'
+import { codesForSampleIds, resultCountFromReportPayload, sampleIdsFromReportPayload } from '@/lib/soil/reportSampleCodes'
 
 export const maxDuration = 60
 
@@ -22,6 +22,7 @@ const createSoilReportSchema = z.object({
 type LegacySoilReportListRow = {
   id: string
   created_at: string
+  payload: SoilReportPayload | null
   soil_matrices: { name: string } | { name: string }[] | null
   soil_report_samples:
     | {
@@ -47,6 +48,7 @@ export interface SoilInformeListItem {
   createdAt: string
   matrixName: string | null
   sampleCount: number
+  resultCount: number
   sampleCodes: string[]
   source: 'reports' | 'soil_reports'
   completed: boolean
@@ -66,6 +68,7 @@ function reportListItem(row: StoredSoilReportRow, sampleCodes: string[]): SoilIn
     createdAt: row.created_at,
     matrixName: payload?.matrixName ?? row.test_areas?.[0] ?? null,
     sampleCount: sampleCodes.length,
+    resultCount: resultCountFromReportPayload(payload),
     sampleCodes,
     source: 'reports',
     completed: row.completed === true,
@@ -142,7 +145,7 @@ export const GET = withAuth(async (_request: NextRequest, { user, supabase }) =>
 
     const { data: legacyRows, error: legacyError } = await supabase
       .from('soil_reports')
-      .select('id, created_at, soil_matrices(name), soil_report_samples(sample_id, soil_samples(code))')
+      .select('id, created_at, payload, soil_matrices(name), soil_report_samples(sample_id, soil_samples(code))')
       .eq('company_id', access.companyId)
       .order('created_at', { ascending: false })
       .limit(200)
@@ -156,6 +159,7 @@ export const GET = withAuth(async (_request: NextRequest, { user, supabase }) =>
           createdAt: row.created_at,
           matrixName: firstOf(row.soil_matrices)?.name ?? null,
           sampleCount: sampleCodes.length,
+          resultCount: resultCountFromReportPayload(row.payload),
           sampleCodes,
           source: 'soil_reports',
           completed: false,
