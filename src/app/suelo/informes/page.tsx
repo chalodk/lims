@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { Eye, FileText, Loader2, Plus, Search } from 'lucide-react'
+import { Eye, FileText, Loader2, Plus, Search, Trash2 } from 'lucide-react'
 import DashboardLayout from '@/components/layout/DashboardLayout'
 import SoilReportPreviewDialog from '@/components/soil/SoilReportPreviewDialog'
 import { Button } from '@/components/ui/button'
@@ -24,6 +24,7 @@ interface SoilReportListItem {
   createdAt: string
   matrixName: string | null
   sampleCount: number
+  resultCount: number
   sampleCodes: string[]
   source: 'reports' | 'soil_reports'
   completed: boolean
@@ -39,12 +40,14 @@ export default function SoilReportsPage() {
   const { userRole } = useAuth()
   const isConsumer = userRole === 'consumidor'
   const canValidate = userRole === 'admin' || userRole === 'validador'
+  const canDelete = userRole === 'admin'
   const [reports, setReports] = useState<SoilReportListItem[]>([])
   const [codeSearch, setCodeSearch] = useState('')
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [pendingReportId, setPendingReportId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [preview, setPreview] = useState<{
     renderedPdfUrl: string | null
     downloadUrl: string | null
@@ -114,6 +117,22 @@ export default function SoilReportsPage() {
     }
   }
 
+  const deleteReport = async (report: SoilReportListItem) => {
+    if (!confirm('¿Eliminar este informe? Esta acción no se puede deshacer.')) return
+    setActionError(null)
+    setDeletingId(report.id)
+    try {
+      const response = await fetch(`/api/soil/reports/${report.id}`, { method: 'DELETE' })
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(data?.error || 'No se pudo eliminar el informe')
+      await loadReports()
+    } catch (deleteError) {
+      setActionError(deleteError instanceof Error ? deleteError.message : 'No se pudo eliminar el informe')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
   const visibleReports = reports.filter((report) =>
     reportMatchesSampleCode(report.sampleCodes ?? [], codeSearch)
   )
@@ -176,12 +195,14 @@ export default function SoilReportsPage() {
                     <TableHead>Informe</TableHead>
                     <TableHead>Creado</TableHead>
                     <TableHead className="text-right">Muestras</TableHead>
+                    <TableHead className="text-right">Resultados</TableHead>
                     <TableHead className="text-right">Acciones</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {visibleReports.map((report) => {
                     const isPending = pendingReportId === report.id
+                    const isDeleting = deletingId === report.id
                     return (
                       <TableRow key={`${report.source}-${report.id}`}>
                         <TableCell className="font-medium">
@@ -201,6 +222,7 @@ export default function SoilReportsPage() {
                         </TableCell>
                         <TableCell>{formatReportDate(report.createdAt)}</TableCell>
                         <TableCell className="text-right">{report.sampleCount}</TableCell>
+                        <TableCell className="text-right">{report.resultCount}</TableCell>
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-1">
                             <Button
@@ -226,6 +248,19 @@ export default function SoilReportsPage() {
                                 {report.completed ? 'Quitar validación' : 'Validar'}
                               </Button>
                             ) : null}
+                            {canDelete ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                title="Eliminar"
+                                disabled={isDeleting}
+                                onClick={() => void deleteReport(report)}
+                                className="text-destructive hover:text-destructive"
+                              >
+                                {isDeleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                              </Button>
+                            ) : null}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -233,7 +268,7 @@ export default function SoilReportsPage() {
                   })}
                   {visibleReports.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
+                      <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
                         {reports.length === 0 ? 'Aún no hay informes' : 'Ningún informe coincide con ese código'}
                       </TableCell>
                     </TableRow>

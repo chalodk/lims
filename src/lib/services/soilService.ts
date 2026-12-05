@@ -154,7 +154,7 @@ export async function loadImportCatalog(
 type RegisteredSampleRow = {
   id: string
   code: string
-  soil_subsamples: { id: string; number: number }[] | null
+  soil_subsamples: { id: string; number: number; soil_results: { analysis_id: string }[] | null }[] | null
 }
 
 /** Muestras ya registradas, para anexar resultados y no cambiarles el cliente. */
@@ -164,13 +164,17 @@ export async function loadRegisteredSamplesForImport(
 ): Promise<RegisteredSoilSample[]> {
   const { data, error } = await supabase
     .from('soil_samples')
-    .select('id, code, soil_subsamples(id, number)')
+    .select('id, code, soil_subsamples(id, number, soil_results(analysis_id))')
     .eq('company_id', companyId)
   if (error) throw new Error(error.message)
   return ((data || []) as unknown as RegisteredSampleRow[]).map((row) => ({
     id: row.id,
     code: row.code,
-    subsamples: row.soil_subsamples || [],
+    subsamples: (row.soil_subsamples || []).map((subsample) => ({
+      id: subsample.id,
+      number: subsample.number,
+      resultAnalysisIds: (subsample.soil_results || []).map((result) => result.analysis_id),
+    })),
   }))
 }
 
@@ -264,10 +268,16 @@ export async function commitSoilResults(
     updated_at: new Date().toISOString(),
   }))
 
-  if (resultRows.length > 0) {
+  // La policy RLS de soil_results re-evalúa por fila un EXISTS + user_has_active_vertical.
+  // Un solo upsert gigante supera el statement_timeout de Postgres en un import masivo,
+  // así que se guarda por lotes para que cada statement quede bajo el límite.
+  const RESULT_UPSERT_CHUNK_SIZE = 200
+  for (let index = 0; index < resultRows.length; index += RESULT_UPSERT_CHUNK_SIZE) {
     const { error: resultError } = await supabase
       .from('soil_results')
-      .upsert(resultRows, { onConflict: 'subsample_id,analysis_id' })
+      .upsert(resultRows.slice(index, index + RESULT_UPSERT_CHUNK_SIZE), {
+        onConflict: 'subsample_id,analysis_id',
+      })
     if (resultError) throw new Error(resultError.message)
   }
 

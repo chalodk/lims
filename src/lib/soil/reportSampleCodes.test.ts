@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   codesForSampleIds,
   reportMatchesSampleCode,
+  resultCountFromReportPayload,
   sampleIdsFromReportPayload,
 } from './reportSampleCodes'
 
@@ -38,5 +39,17 @@ describe('códigos del listado de informes', () => {
     )
     assert.deepEqual(sampleCodes, ['1890'])
     assert.equal(reportMatchesSampleCode(sampleCodes, 'borrada'), false)
+  })
+
+  it('suma los resultados de todas las muestras y submuestras', () => {
+    const payload = {
+      samples: [
+        { subsamples: [{ results: [1, 2] }, { results: [3] }] },
+        { subsamples: [{ results: [] }, { results: [4, 5, 6] }] },
+      ],
+    }
+    assert.equal(resultCountFromReportPayload(payload), 6)
+    assert.equal(resultCountFromReportPayload(null), 0)
+    assert.equal(resultCountFromReportPayload(undefined), 0)
   })
 })

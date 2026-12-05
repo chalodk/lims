@@ -41,7 +41,7 @@ export interface SoilCatalogAnalysis {
 export interface RegisteredSoilSample {
   id: string
   code: string
-  subsamples: { id: string; number: number }[]
+  subsamples: { id: string; number: number; resultAnalysisIds?: string[] }[]
   /** La planilla ya no cruza por la matriz ni por los análisis pedidos de la muestra. */
   matrixId?: string
   requestedAnalysisIds?: string[]
@@ -63,6 +63,8 @@ export interface PlannedSoilResult {
   basis: string | null
   sheetName: string
   rowNumber: number
+  /** true cuando la submuestra ya tiene ese análisis cargado: el guardado lo sobrescribiría, no lo crearía. */
+  alreadyExists: boolean
 }
 
 export type SoilImportIssueCode =
@@ -103,6 +105,10 @@ export interface SoilImportPreview {
   unregisteredSampleCodes: string[]
   ignoredRowCount: number
   hasErrors: boolean
+  /** Resultados que insertarían una fila nueva en soil_results. */
+  newResultCount: number
+  /** Resultados que ya existen y solo se sobrescribirían. */
+  existingResultCount: number
 }
 
 export function normalizeSheetName(name: string): string {
@@ -204,6 +210,7 @@ export function buildSoilImportPreview(input: {
   }
 
   const samplesToCreate = [...newSampleCodes].sort((left, right) => Number(left) - Number(right))
+  const newResultCount = results.filter((result) => !result.alreadyExists).length
 
   return {
     results,
@@ -213,6 +220,8 @@ export function buildSoilImportPreview(input: {
     unregisteredSampleCodes: samplesToCreate,
     ignoredRowCount,
     hasErrors: issues.some((issue) => issue.severity === 'error'),
+    newResultCount,
+    existingResultCount: results.length - newResultCount,
   }
 }
 
@@ -314,6 +323,7 @@ function appendAnalysisResult(
   const existingSubsample = input.sample?.subsamples.find(
     (subsample) => subsample.number === input.subsampleNumber
   )
+  const alreadyExists = existingSubsample?.resultAnalysisIds?.includes(input.analysis.id) ?? false
   if (!input.sample) state.newSampleCodes.add(input.sampleCode)
   state.results.push({
     sampleId: input.sample?.id ?? null,
@@ -330,6 +340,7 @@ function appendAnalysisResult(
     basis: input.basis,
     sheetName: state.grid.name,
     rowNumber: input.rowNumber,
+    alreadyExists,
   })
 
   const columnCheck = state.columnChecks.get(input.analysis.id)

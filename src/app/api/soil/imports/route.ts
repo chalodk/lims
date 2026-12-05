@@ -73,6 +73,8 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
         unregisteredSampleCodes: preview.newSampleCodes,
         ignoredRowCount: preview.ignoredRowCount,
         resultCount: preview.results.length,
+        newResultCount: preview.newResultCount,
+        existingResultCount: preview.existingResultCount,
         sampleSummaries,
         results: preview.results.slice(0, MAX_PREVIEW_RESULTS).map((result) => ({
           ...result,
@@ -150,8 +152,8 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
 
     const importId = randomUUID()
     const storagePath = `${access.companyId}/${importId}.xlsx`
-    const storageAdmin = createServiceRoleClient()
-    const { error: uploadError } = await storageAdmin.storage
+    const admin = createServiceRoleClient()
+    const { error: uploadError } = await admin.storage
       .from(SOIL_IMPORTS_BUCKET)
       .upload(storagePath, workbookBytes, {
         contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -173,7 +175,7 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
       },
     })
     if (importError) {
-      await storageAdmin.storage.from(SOIL_IMPORTS_BUCKET).remove([storagePath])
+      await admin.storage.from(SOIL_IMPORTS_BUCKET).remove([storagePath])
       throw new Error(importError.message)
     }
 
