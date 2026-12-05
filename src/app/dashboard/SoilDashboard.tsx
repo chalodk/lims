@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { FileSpreadsheet, FileText, Loader2, TestTube, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { SOIL_SAMPLE_STATUS_LABELS, type SoilSampleStatus } from '@/app/suelo/soilLabels'
+import { SOIL_SAMPLE_STATUS_PLURAL_LABELS, type SoilSampleStatus } from '@/app/suelo/soilLabels'
 import type { SoilDashboard as SoilDashboardData } from '@/lib/services/soilDashboard'
 
 const STATUS_ORDER: SoilSampleStatus[] = ['received', 'in_analysis', 'completed']
@@ -77,15 +77,25 @@ export default function SoilDashboard({
         <p className="text-gray-600">Muestras, importaciones e informes del laboratorio</p>
       </div>
 
-      <div className="mb-8 grid grid-cols-1 gap-6 md:grid-cols-3">
+      <div className="mb-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
         {STATUS_ORDER.map((status) => (
           <Card key={status} className="border-gray-200 shadow-sm">
             <CardContent className="pt-2">
-              <p className="text-sm font-medium text-gray-600">{SOIL_SAMPLE_STATUS_LABELS[status]}</p>
+              <p className="text-sm font-medium text-gray-600">{SOIL_SAMPLE_STATUS_PLURAL_LABELS[status]}</p>
               <p className="text-3xl font-bold text-gray-900">{dashboard.samplesByStatus[status]}</p>
             </CardContent>
           </Card>
         ))}
+        <Card className="border-gray-200 shadow-sm">
+          <CardContent className="pt-2">
+            <p className="text-sm font-medium text-gray-600">Total de muestras ingresadas</p>
+            <p className="text-3xl font-bold text-gray-900">
+              {dashboard.samplesByStatus.received +
+                dashboard.samplesByStatus.in_analysis +
+                dashboard.samplesByStatus.completed}
+            </p>
+          </CardContent>
+        </Card>
       </div>
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">

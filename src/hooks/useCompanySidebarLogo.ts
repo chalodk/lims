@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import type { AppBrandingId } from '@/lib/branding/hostBranding'
+import { cachedJson } from '@/lib/http/cachedJson'
 
 interface CompanySidebarLogo {
   logoUrl: string | null
@@ -43,14 +44,11 @@ export function useCompanySidebarLogo(
 
     void (async () => {
       try {
-        const response = await fetch('/api/branding/logo')
-        const data = await response.json()
+        const data = await cachedJson<{ logoUrl?: string | null; companyName?: string | null }>(
+          '/api/branding/logo',
+          '/api/branding/logo'
+        )
         if (cancelled) return
-        if (!response.ok) {
-          setLogoUrl(null)
-          setCompanyName(null)
-          return
-        }
         setLogoUrl(typeof data.logoUrl === 'string' && data.logoUrl ? data.logoUrl : null)
         setCompanyName(typeof data.companyName === 'string' ? data.companyName : null)
       } catch {

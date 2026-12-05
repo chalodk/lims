@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { SessionVertical } from '@/config/verticals'
+import { cachedJson } from '@/lib/http/cachedJson'
 
 export function useSessionVertical(enabled = true) {
   const [vertical, setVertical] = useState<SessionVertical>({ status: 'none' })
@@ -16,12 +17,13 @@ export function useSessionVertical(enabled = true) {
     setIsLoading(true)
     setError(null)
     try {
-      const response = await fetch('/api/verticals/current')
-      const data = await response.json()
-      if (!response.ok) {
-        throw new Error(data.error || 'Error al cargar la vertical')
-      }
-      setVertical(data.vertical as SessionVertical)
+      const data = await cachedJson<{ vertical: SessionVertical }>(
+        '/api/verticals/current',
+        '/api/verticals/current',
+        undefined,
+        'Error al cargar la vertical'
+      )
+      setVertical(data.vertical)
     } catch (err) {
       setVertical({ status: 'none' })
       setError(err instanceof Error ? err.message : 'Error al cargar la vertical')

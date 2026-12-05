@@ -176,7 +176,11 @@ export const GET = withAuth(async (_request, { user, supabase }) => {
       Date.UTC(Number(oldestYearStr), Number(oldestMonthStr) - 1, 1, 0, 0, 0, 0)
     ).toISOString()
 
-    const sampleRows = await fetchAllPages<{ created_at: string | null; received_date: string | null }>(
+    const leadTimeMonthBounds = currentCalendarMonthBoundsMs()
+    const validationDateStartIso = new Date(leadTimeMonthBounds.startMs).toISOString()
+
+    // Lecturas independientes en paralelo: una sola espera en vez de tres secuenciales.
+    const sampleRowsPromise = fetchAllPages<{ created_at: string | null; received_date: string | null }>(
       async (fromInclusive, toInclusive) => {
         let query = supabase
           .from('samples')
@@ -191,6 +195,55 @@ export const GET = withAuth(async (_request, { user, supabase }) => {
         return query
       }
     )
+
+    const resultRowsPromise = fetchAllPages<{ test_area: string | null }>(
+      async (fromInclusive, toInclusive) => {
+        if (companyId) {
+          return supabase
+            .from('results')
+            .select('test_area, samples!inner(company_id)')
+            .eq('samples.company_id', companyId)
+            .range(fromInclusive, toInclusive)
+        }
+        return supabase.from('results').select('test_area').range(fromInclusive, toInclusive)
+      }
+    )
+
+    const validatedLeadRowsPromise = fetchAllPages<ValidatedLeadRow>(async (fromInclusive, toInclusive) => {
+      if (companyId) {
+        return supabase
+          .from('results')
+          .select(
+            `
+            validation_date,
+            samples!inner ( received_at, received_date, company_id )
+          `
+          )
+          .eq('status', 'validated')
+          .not('validation_date', 'is', null)
+          .gte('validation_date', validationDateStartIso)
+          .eq('samples.company_id', companyId)
+          .range(fromInclusive, toInclusive)
+      }
+      return supabase
+        .from('results')
+        .select(
+          `
+          validation_date,
+          samples ( received_at, received_date )
+        `
+        )
+        .eq('status', 'validated')
+        .not('validation_date', 'is', null)
+        .gte('validation_date', validationDateStartIso)
+        .range(fromInclusive, toInclusive)
+    })
+
+    const [sampleRows, resultRows, validatedLeadRows] = await Promise.all([
+      sampleRowsPromise,
+      resultRowsPromise,
+      validatedLeadRowsPromise,
+    ])
 
     const countsByMonth = new Map<string, number>()
     for (const key of monthSequence) {
@@ -213,19 +266,6 @@ export const GET = withAuth(async (_request, { user, supabase }) => {
       count: countsByMonth.get(monthKey) ?? 0
     }))
 
-    const resultRows = await fetchAllPages<{ test_area: string | null }>(
-      async (fromInclusive, toInclusive) => {
-        if (companyId) {
-          return supabase
-            .from('results')
-            .select('test_area, samples!inner(company_id)')
-            .eq('samples.company_id', companyId)
-            .range(fromInclusive, toInclusive)
-        }
-        return supabase.from('results').select('test_area').range(fromInclusive, toInclusive)
-      }
-    )
-
     const analysisTypeCounts = new Map<string, { label: string; count: number }>()
     for (const row of resultRows) {
       const { typeKey, label } = formatTestAreaLabel(row.test_area)
@@ -245,37 +285,8 @@ export const GET = withAuth(async (_request, { user, supabase }) => {
       }))
       .sort((a, b) => b.count - a.count)
 
-    const leadTimeMonthBounds = currentCalendarMonthBoundsMs()
-
-    // Validados de la company; el KPI se acota en memoria a muestras ingresadas en el mes en curso.
-    const validatedLeadRows = (await fetchAllPages<ValidatedLeadRow>(async (fromInclusive, toInclusive) => {
-      if (companyId) {
-        return supabase
-          .from('results')
-          .select(
-            `
-            validation_date,
-            samples!inner ( received_at, received_date, company_id )
-          `
-          )
-          .eq('status', 'validated')
-          .not('validation_date', 'is', null)
-          .eq('samples.company_id', companyId)
-          .range(fromInclusive, toInclusive)
-      }
-      return supabase
-        .from('results')
-        .select(
-          `
-          validation_date,
-          samples ( received_at, received_date )
-        `
-        )
-        .eq('status', 'validated')
-        .not('validation_date', 'is', null)
-        .range(fromInclusive, toInclusive)
-    })) as ValidatedLeadRow[]
-
+    // El KPI se acota en memoria a muestras ingresadas en el mes en curso; el
+    // límite inferior por validation_date no descarta filas (validation >= ingreso).
     const { averageHours, resultCount } = computeAverageValidationLeadHours(
       validatedLeadRows,
       leadTimeMonthBounds

@@ -56,10 +56,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     linkedClientIds: [],
   })
   
-  // Debounce para evitar múltiples llamadas simultáneas a updateAuthState
-  const updateAuthStateTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  // Evitar múltiples llamadas simultáneas a updateAuthState
   const isUpdatingRef = useRef(false)
-  
+
+  // Último id de authUser conocido, para el handler de TOKEN_REFRESHED sin
+  // meter state.authUser?.id en las dependencias del efecto.
+  const authUserIdRef = useRef<string | null>(null)
+  authUserIdRef.current = state.authUser?.id ?? null
+
   // Cache TTL: 5 minutos (300000ms)
   const USER_DATA_CACHE_TTL = 300000
 
@@ -77,59 +81,120 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       log('⏸️ updateAuthState already in progress, skipping...')
       return
     }
-    
-    // Debounce: cancelar llamada anterior si hay una pendiente
-    if (updateAuthStateTimeoutRef.current) {
-      clearTimeout(updateAuthStateTimeoutRef.current)
-      updateAuthStateTimeoutRef.current = null
-    }
-    
-    // Ejecutar con debounce de 100ms para evitar llamadas rápidas consecutivas
-    return new Promise<void>((resolve) => {
-      updateAuthStateTimeoutRef.current = setTimeout(async () => {
-        isUpdatingRef.current = true
-        
+
+    isUpdatingRef.current = true
+
+    try {
+      log('🔍 updateAuthState called with session:', !!session)
+      log('📋 Session details:', {
+        user: session?.user?.email,
+        access_token: !!session?.access_token
+      })
+
+      if (!session?.user || !session?.access_token) {
+        log('❌ No valid session, setting unauthenticated state')
+        userDataCacheRef.current = {
+          userId: null,
+          user: null,
+          role: null,
+          userRole: null,
+          lastFetch: 0,
+          linkedClientIds: [],
+        }
+        setState({
+          user: null,
+          authUser: null,
+          role: null,
+          userRole: null,
+          isLoading: false,
+          isAuthenticated: false,
+          session: null,
+          linkedClientIds: [],
+        })
+        return
+      }
+
+      const userId = session.user.id
+      const now = Date.now()
+      const cache = userDataCacheRef.current
+
+      // ✅ OPTIMIZACIÓN: Usar caché si los datos están frescos y el usuario no cambió
+      if (!forceRefresh &&
+          cache.userId === userId &&
+          cache.user !== null &&
+          (now - cache.lastFetch) < USER_DATA_CACHE_TTL) {
+        log('✅ Using cached user data, skipping DB query')
+        setState({
+          user: cache.user,
+          authUser: session.user,
+          role: cache.role,
+          userRole: cache.userRole,
+          isLoading: false,
+          isAuthenticated: true,
+          session,
+          linkedClientIds: cache.linkedClientIds,
+        })
+        return
+      }
+
+      try {
+        console.log('🔍 Fetching user data from database for:', userId)
+
+        // Una consulta de perfil + rol, y user_clients en paralelo.
+        const userQueryPromise = supabase
+          .from('users')
+          .select('*, roles(id, name, level, description, created_at)')
+          .eq('id', userId)
+          .single()
+
+        const clientsQueryPromise = supabase
+          .from('user_clients')
+          .select('client_id')
+          .eq('user_id', userId)
+
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          setTimeout(() => {
+            reject(new Error('Query timeout: User data fetch took too long'))
+          }, 5000) // 5 second timeout
+        })
+
+        let userData: User | null = null
+        let userError: { message: string } | null = null
+        let linkedClientIds: string[] = []
+        let roleRelation: Role | Role[] | null | undefined
+
         try {
-          log('🔍 updateAuthState called with session:', !!session)
-          log('📋 Session details:', { 
-            user: session?.user?.email, 
-            access_token: !!session?.access_token 
-          })
-          
-          if (!session?.user || !session?.access_token) {
-            log('❌ No valid session, setting unauthenticated state')
-            userDataCacheRef.current = {
-              userId: null,
-              user: null,
-              role: null,
-              userRole: null,
-              lastFetch: 0,
-              linkedClientIds: [],
-            }
-            setState({
-              user: null,
-              authUser: null,
-              role: null,
-              userRole: null,
-              isLoading: false,
-              isAuthenticated: false,
-              session: null,
-              linkedClientIds: [],
-            })
-            resolve()
-            return
+          const [userResult, clientsResult] = await Promise.all([
+            Promise.race([userQueryPromise, timeoutPromise]),
+            clientsQueryPromise,
+          ]) as [
+            { data: (User & { roles?: Role | Role[] | null }) | null; error: { message: string } | null },
+            { data: { client_id: string }[] | null; error: { message: string } | null },
+          ]
+
+          userData = userResult.data
+          userError = userResult.error
+          roleRelation = userResult.data?.roles
+
+          if (clientsResult.error) {
+            logError('❌ Error fetching linked clients:', clientsResult.error.message)
+            linkedClientIds = cache.linkedClientIds || []
+          } else {
+            linkedClientIds = (clientsResult.data || []).map((link) => link.client_id)
           }
+        } catch (timeoutError) {
+          logError('❌ Query timeout or error:', timeoutError instanceof Error ? timeoutError.message : 'Unknown error')
+          userError = { message: timeoutError instanceof Error ? timeoutError.message : 'Query timeout' }
+          linkedClientIds = cache.linkedClientIds || []
+          roleRelation = undefined
+        }
 
-          const userId = session.user.id
-          const now = Date.now()
-          const cache = userDataCacheRef.current
+        // ✅ CRÍTICO: Si hay sesión válida, el usuario ESTÁ autenticado
+        if (userError || !userData) {
+          logError('❌ User query failed, but user has valid session. Continuing with partial data:', userError?.message || 'No data returned')
 
-          // ✅ OPTIMIZACIÓN: Usar caché si los datos están frescos y el usuario no cambió
-          if (!forceRefresh &&
-              cache.userId === userId &&
-              cache.user !== null &&
-              (now - cache.lastFetch) < USER_DATA_CACHE_TTL) {
-            log('✅ Using cached user data, skipping DB query')
+          if (cache.userId === userId && cache.user !== null) {
+            log('✅ Using cached data as fallback')
             setState({
               user: cache.user,
               authUser: session.user,
@@ -140,200 +205,95 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               session,
               linkedClientIds: cache.linkedClientIds,
             })
-            resolve()
-            return
-          }
-
-          try {
-            console.log('🔍 Fetching user data from database for:', userId)
-            
-            // First, try to fetch user data without the roles join to see if that's the issue
-            // Add timeout to prevent hanging queries (5 seconds)
-            const userQueryPromise = supabase
-              .from('users')
-              .select('*')
-              .eq('id', userId)
-              .single()
-
-            const timeoutPromise = new Promise((_, reject) => {
-              setTimeout(() => {
-                reject(new Error('Query timeout: User data fetch took too long'))
-              }, 5000) // 5 second timeout
-            })
-
-            let userData: User | null = null
-            let userError: { message: string } | null = null
-
-            try {
-              const result = await Promise.race([
-                userQueryPromise,
-                timeoutPromise
-              ]) as { data: User | null; error: { message: string } | null }
-              userData = result.data
-              userError = result.error
-            } catch (timeoutError) {
-              logError('❌ Query timeout or error:', timeoutError instanceof Error ? timeoutError.message : 'Unknown error')
-              userError = { message: timeoutError instanceof Error ? timeoutError.message : 'Query timeout' }
-            }
-
-            // ✅ CRÍTICO: Si hay sesión válida, el usuario ESTÁ autenticado
-            // Los datos de BD son complementarios, no determinan la autenticación
-            // Si falla la consulta, mantenemos autenticado pero con datos parciales
-            if (userError || !userData) {
-              logError('❌ User query failed, but user has valid session. Continuing with partial data:', userError?.message || 'No data returned')
-              
-              // Si tenemos datos en caché, usarlos como fallback
-              if (cache.userId === userId && cache.user !== null) {
-                log('✅ Using cached data as fallback')
-                setState({
-                  user: cache.user,
-                  authUser: session.user,
-                  role: cache.role,
-                  userRole: cache.userRole,
-                  isLoading: false,
-                  isAuthenticated: true,
-                  session,
-                  linkedClientIds: cache.linkedClientIds,
-                })
-              } else {
-                // Mantener autenticado basado en la sesión, pero con datos mínimos
-                setState({
-                  user: null,
-                  authUser: session.user,
-                  role: null,
-                  userRole: null,
-                  isLoading: false,
-                  isAuthenticated: true,
-                  session,
-                  linkedClientIds: [],
-                })
-              }
-              resolve()
-              return
-            }
-
-            // Now fetch role information separately if role_id exists
-            let role: Role | null = null
-            let userRole: RoleName | null = null
-
-            if (userData.role_id) {
-              try {
-                const roleQueryPromise = supabase
-                  .from('roles')
-                  .select('id, name, level, description, created_at')
-                  .eq('id', userData.role_id)
-                  .single()
-
-                const roleTimeoutPromise = new Promise((_, reject) => {
-                  setTimeout(() => {
-                    reject(new Error('Query timeout: Role data fetch took too long'))
-                  }, 3000) // 3 second timeout for role
-                })
-
-                const { data: roleData, error: roleError } = await Promise.race([
-                  roleQueryPromise,
-                  roleTimeoutPromise
-                ]) as { data: Role | null; error: { message: string } | null }
-
-                if (!roleError && roleData) {
-                  role = {
-                    id: roleData.id,
-                    name: roleData.name as RoleName,
-                    level: roleData.level || 0,
-                    description: roleData.description || null,
-                    created_at: roleData.created_at || null,
-                  }
-                  userRole = roleData.name as RoleName
-                } else {
-                  logError('❌ Role query failed:', roleError?.message || 'Unknown error')
-                  // Usar datos de caché si están disponibles
-                  if (cache.userId === userId) {
-                    role = cache.role
-                    userRole = cache.userRole
-                  }
-                }
-              } catch (roleErr) {
-                logError('❌ Error fetching role:', roleErr)
-                // Usar datos de caché si están disponibles
-                if (cache.userId === userId) {
-                  role = cache.role
-                  userRole = cache.userRole
-                }
-              }
-            }
-
-            // Fetch linked client IDs from user_clients
-            let linkedClientIds: string[] = []
-            try {
-              const { data: clientLinks } = await supabase
-                .from('user_clients')
-                .select('client_id')
-                .eq('user_id', userId)
-              linkedClientIds = clientLinks?.map(l => l.client_id) || []
-            } catch (err) {
-              logError('❌ Error fetching linked clients:', err)
-              linkedClientIds = cache.linkedClientIds || []
-            }
-
-            console.log('✅ Setting authenticated state for user:', userData.email)
-            console.log('📋 Role information:', { role, userRole, role_id: userData.role_id })
-
-            // Actualizar caché
-            userDataCacheRef.current = {
-              userId,
-              user: userData,
-              role,
-              userRole,
-              lastFetch: now,
-              linkedClientIds,
-            }
-
+          } else {
             setState({
-              user: userData,
+              user: null,
               authUser: session.user,
-              role,
-              userRole,
+              role: null,
+              userRole: null,
               isLoading: false,
               isAuthenticated: true,
               session,
-              linkedClientIds,
+              linkedClientIds: [],
             })
-          } catch (error) {
-            logError('❌ Error in updateAuthState:', error)
-            
-            // Si tenemos datos en caché, usarlos como fallback
-            if (cache.userId === userId && cache.user !== null) {
-              log('✅ Using cached data as fallback after error')
-              setState({
-                user: cache.user,
-                authUser: session.user,
-                role: cache.role,
-                userRole: cache.userRole,
-                isLoading: false,
-                isAuthenticated: true,
-                session,
-                linkedClientIds: cache.linkedClientIds,
-              })
-            } else {
-              // No fallback user - user must exist in database
-              setState({
-                user: null,
-                authUser: null,
-                role: null,
-                userRole: null,
-                isLoading: false,
-                isAuthenticated: false,
-                session: null,
-                linkedClientIds: [],
-              })
-            }
           }
-        } finally {
-          isUpdatingRef.current = false
-          resolve()
+          return
         }
-      }, forceRefresh ? 0 : 100) // Sin debounce si es forceRefresh
-    })
+
+        // Extraer rol de la relación incluida en la consulta de usuario.
+        const roleData = Array.isArray(roleRelation) ? roleRelation[0] : roleRelation
+
+        let role: Role | null = null
+        let userRole: RoleName | null = null
+
+        if (roleData) {
+          role = {
+            id: roleData.id,
+            name: roleData.name,
+            level: roleData.level || 0,
+            description: roleData.description || null,
+            created_at: roleData.created_at || null,
+          }
+          userRole = roleData.name
+        } else if (cache.userId === userId) {
+          role = cache.role
+          userRole = cache.userRole
+        }
+
+        console.log('✅ Setting authenticated state for user:', userData.email)
+        console.log('📋 Role information:', { role, userRole })
+
+        // Actualizar caché
+        userDataCacheRef.current = {
+          userId,
+          user: userData,
+          role,
+          userRole,
+          lastFetch: now,
+          linkedClientIds,
+        }
+
+        setState({
+          user: userData,
+          authUser: session.user,
+          role,
+          userRole,
+          isLoading: false,
+          isAuthenticated: true,
+          session,
+          linkedClientIds,
+        })
+      } catch (error) {
+        logError('❌ Error in updateAuthState:', error)
+
+        if (cache.userId === userId && cache.user !== null) {
+          log('✅ Using cached data as fallback after error')
+          setState({
+            user: cache.user,
+            authUser: session.user,
+            role: cache.role,
+            userRole: cache.userRole,
+            isLoading: false,
+            isAuthenticated: true,
+            session,
+            linkedClientIds: cache.linkedClientIds,
+          })
+        } else {
+          setState({
+            user: null,
+            authUser: null,
+            role: null,
+            userRole: null,
+            isLoading: false,
+            isAuthenticated: false,
+            session: null,
+            linkedClientIds: [],
+          })
+        }
+      }
+    } finally {
+      isUpdatingRef.current = false
+    }
   }, [supabase])
 
   const refreshSession = useCallback(async (forceRefresh: boolean = false) => {
@@ -459,7 +419,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // ✅ OPTIMIZACIÓN: Para TOKEN_REFRESHED, solo actualizar si realmente cambió el usuario
       // o si no tenemos datos en caché. Esto evita revalidaciones innecesarias al cambiar de pestaña
       if (event === 'TOKEN_REFRESHED') {
-        const currentUserId = state.authUser?.id
+        const currentUserId = authUserIdRef.current
         const newUserId = session?.user?.id
         
         // Si el usuario no cambió y tenemos datos en caché, solo actualizar la sesión
@@ -555,12 +515,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange)
       }
-      if (updateAuthStateTimeoutRef.current) {
-        clearTimeout(updateAuthStateTimeoutRef.current)
-        updateAuthStateTimeoutRef.current = null
-      }
     }
-  }, [supabase, updateAuthState, state.authUser?.id])
+  }, [supabase, updateAuthState])
 
   const signOut = async () => {
     try {
