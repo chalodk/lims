@@ -1,37 +1,49 @@
 import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
-import { withAuth } from '@/lib/auth/api-auth'
+import { withAuth, type SupabaseServerClient } from '@/lib/auth/api-auth'
 import { createServiceRoleClient } from '@/lib/supabase/admin'
 import { buildSoilImportPreview } from '@/lib/soil/importPreview'
 import { readSoilWorkbook } from '@/lib/soil/workbookReader'
 import {
-  commitSoilResults,
   createImportedSoilSamples,
   loadImportCatalog,
   loadRegisteredSamplesForImport,
+  markImportedSamplesInAnalysis,
   requireSoilLab,
+  saveSoilResultChunk,
+  soilImportChunkBounds,
 } from '@/lib/services/soilService'
+import type { PlannedSoilResult } from '@/lib/soil/importPreview'
+import { pagePreviewResults } from '@/lib/soil/previewPage'
 import { isSoilSampledBy, readIsoDate } from '@/lib/soil/sampleIntake'
 
 const SOIL_IMPORTS_BUCKET = 'soil-imports'
 const MAX_WORKBOOK_BYTES = 25 * 1024 * 1024
-const MAX_PREVIEW_RESULTS = 2000
 
 export const runtime = 'nodejs'
 
+const IMPORT_ID_PATTERN = /^[0-9a-f-]{36}$/i
+
 /**
- * POST /api/soil/imports (multipart: file, mode=preview|commit)
- * preview: lee el Excel y devuelve lo que se guardaría, con errores y advertencias.
- * commit: repite la lectura en el servidor y guarda solo si no hay errores.
+ * POST /api/soil/imports
+ * multipart mode=preview: lee el Excel, guarda el plan completo y devuelve la primera página.
+ * multipart mode=prepare: repite la lectura, crea las muestras y deja el plan en el bucket.
+ * JSON mode=page: filtra el plan y devuelve una página. mode=chunk: guarda el siguiente lote de 200.
+ * mode=finish: marca las muestras y borra el plan.
  */
 export const POST = withAuth(async (request: NextRequest, { user, supabase }) => {
   try {
     const access = await requireSoilLab(supabase, user.id)
     if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status })
 
+    const contentType = request.headers.get('content-type') ?? ''
+    if (contentType.includes('application/json')) {
+      return await handleImportStep(request, supabase, access.companyId)
+    }
+
     const formData = await request.formData().catch(() => null)
     const uploadedFile = formData?.get('file')
-    const mode = formData?.get('mode') === 'commit' ? 'commit' : 'preview'
+    const mode = formData?.get('mode') === 'prepare' ? 'prepare' : 'preview'
 
     if (!(uploadedFile instanceof File)) {
       return NextResponse.json({ error: 'Adjunta la planilla de resultados (.xlsx)' }, { status: 400 })
@@ -64,22 +76,42 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
     const sampleSummaries = summarizeBySample(preview.results)
 
     if (mode === 'preview') {
+      const previewId = randomUUID()
+      const storedResults = preview.results.map((result) => ({
+        ...result,
+        analysisTitle: analysisTitleById.get(result.analysisId) ?? '',
+      }))
+      const planPath = previewPlanPath(access.companyId, previewId)
+      const admin = createServiceRoleClient()
+      const { error: planError } = await admin.storage.from(SOIL_IMPORTS_BUCKET).upload(planPath, JSON.stringify(storedResults), {
+        contentType: 'application/json',
+        upsert: false,
+      })
+      if (planError) throw new Error(`No se pudo guardar la vista previa: ${planError.message}`)
+
+      const previousPreviewId = formData?.get('previous_preview_id')
+      if (typeof previousPreviewId === 'string' && IMPORT_ID_PATTERN.test(previousPreviewId) && previousPreviewId !== previewId) {
+        await admin.storage.from(SOIL_IMPORTS_BUCKET).remove([previewPlanPath(access.companyId, previousPreviewId)])
+      }
+
+      const firstPage = pagePreviewResults(storedResults, { page: 1 })
       return NextResponse.json({
         mode,
+        previewId,
         hasErrors: preview.hasErrors,
         issues: preview.issues,
         columnChecks: preview.columnChecks,
         newSampleCodes: preview.newSampleCodes,
         unregisteredSampleCodes: preview.newSampleCodes,
         ignoredRowCount: preview.ignoredRowCount,
-        resultCount: preview.results.length,
+        resultCount: storedResults.length,
         newResultCount: preview.newResultCount,
         existingResultCount: preview.existingResultCount,
         sampleSummaries,
-        results: preview.results.slice(0, MAX_PREVIEW_RESULTS).map((result) => ({
-          ...result,
-          analysisTitle: analysisTitleById.get(result.analysisId) ?? '',
-        })),
+        page: firstPage.page,
+        pageCount: firstPage.pageCount,
+        matchCount: firstPage.matchCount,
+        results: firstPage.results,
       })
     }
 
@@ -150,8 +182,20 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
       )
     }
 
+    const missingSample = resultsToSave.find((result) => !result.sampleId)
+    if (missingSample) {
+      return NextResponse.json(
+        { error: `No se pudo asociar la muestra ${missingSample.sampleCode}` },
+        { status: 422 }
+      )
+    }
+
     const importId = randomUUID()
     const storagePath = `${access.companyId}/${importId}.xlsx`
+    const planPath = importPlanPath(access.companyId, importId)
+    const touchedSampleIds = [
+      ...new Set(resultsToSave.map((result) => result.sampleId).filter((sampleId): sampleId is string => !!sampleId)),
+    ]
     const admin = createServiceRoleClient()
     const { error: uploadError } = await admin.storage
       .from(SOIL_IMPORTS_BUCKET)
@@ -161,6 +205,15 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
       })
     if (uploadError) throw new Error(`No se pudo guardar la planilla: ${uploadError.message}`)
 
+    const { error: planError } = await admin.storage.from(SOIL_IMPORTS_BUCKET).upload(planPath, JSON.stringify(resultsToSave), {
+      contentType: 'application/json',
+      upsert: false,
+    })
+    if (planError) {
+      await admin.storage.from(SOIL_IMPORTS_BUCKET).remove([storagePath])
+      throw new Error(`No se pudo guardar el plan de importación: ${planError.message}`)
+    }
+
     const { error: importError } = await supabase.from('soil_result_imports').insert({
       id: importId,
       company_id: access.companyId,
@@ -168,19 +221,19 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
       storage_path: storagePath,
       uploaded_by: user.id,
       summary: {
-        resultCount: preview.results.length,
+        resultCount: resultsToSave.length,
         sampleCount: sampleSummaries.length,
         warningCount: preview.issues.length,
         newSampleCodes: preview.newSampleCodes,
+        touchedSampleIds,
       },
     })
     if (importError) {
-      await admin.storage.from(SOIL_IMPORTS_BUCKET).remove([storagePath])
+      await admin.storage.from(SOIL_IMPORTS_BUCKET).remove([storagePath, planPath])
       throw new Error(importError.message)
     }
 
-    const commitSummary = await commitSoilResults(supabase, resultsToSave, importId)
-    return NextResponse.json({ mode, importId, ...commitSummary })
+    return NextResponse.json({ mode, importId, total: resultsToSave.length })
   } catch (error) {
     console.error('Error en POST /api/soil/imports:', error)
     return NextResponse.json(
@@ -192,6 +245,106 @@ export const POST = withAuth(async (request: NextRequest, { user, supabase }) =>
     )
   }
 })
+
+function importPlanPath(companyId: string, importId: string): string {
+  return `${companyId}/${importId}.json`
+}
+
+function previewPlanPath(companyId: string, previewId: string): string {
+  return `${companyId}/previews/${previewId}.json`
+}
+
+async function handleImportStep(
+  request: NextRequest,
+  supabase: SupabaseServerClient,
+  companyId: string
+): Promise<NextResponse> {
+  const body = (await request.json().catch(() => null)) as {
+    mode?: unknown
+    importId?: unknown
+    offset?: unknown
+    previewId?: unknown
+    page?: unknown
+    query?: unknown
+  } | null
+
+  if (body?.mode === 'page') {
+    const previewId = typeof body.previewId === 'string' ? body.previewId : ''
+    if (!IMPORT_ID_PATTERN.test(previewId)) {
+      return NextResponse.json({ error: 'La vista previa no es válida' }, { status: 400 })
+    }
+    const storedResults = await readImportPlan(previewPlanPath(companyId, previewId))
+    const paged = pagePreviewResults(storedResults, {
+      page: typeof body.page === 'number' ? body.page : 1,
+      query: typeof body.query === 'string' ? body.query : '',
+    })
+    return NextResponse.json({ mode: 'page', previewId, ...paged })
+  }
+
+  const importId = typeof body?.importId === 'string' ? body.importId : ''
+  if (!IMPORT_ID_PATTERN.test(importId)) {
+    return NextResponse.json({ error: 'La importación no es válida' }, { status: 400 })
+  }
+
+  const { data: importRow, error: importLookupError } = await supabase
+    .from('soil_result_imports')
+    .select('id, summary')
+    .eq('id', importId)
+    .eq('company_id', companyId)
+    .maybeSingle()
+  if (importLookupError) throw new Error(importLookupError.message)
+  if (!importRow) return NextResponse.json({ error: 'Importación no encontrada' }, { status: 404 })
+
+  const summary = (importRow.summary ?? {}) as { resultCount?: unknown; touchedSampleIds?: unknown }
+  const total = typeof summary.resultCount === 'number' ? summary.resultCount : 0
+  const planPath = importPlanPath(companyId, importId)
+
+  if (body?.mode === 'chunk') {
+    const offset = typeof body.offset === 'number' ? body.offset : Number.NaN
+    const bounds = soilImportChunkBounds(total, offset)
+    if (!bounds) return NextResponse.json({ error: 'El lote de resultados no es válido' }, { status: 400 })
+    if (bounds.start === bounds.end) {
+      return NextResponse.json({ mode: 'chunk', saved: bounds.saved, total, done: true })
+    }
+
+    const plannedResults = await readImportPlan(planPath)
+    if (plannedResults.length !== total) {
+      throw new Error('El plan de importación no coincide con el total guardado')
+    }
+    await saveSoilResultChunk(supabase, plannedResults.slice(bounds.start, bounds.end), importId)
+    return NextResponse.json({ mode: 'chunk', saved: bounds.saved, total, done: bounds.done })
+  }
+
+  if (body?.mode === 'finish') {
+    const touchedSampleIds = Array.isArray(summary.touchedSampleIds)
+      ? summary.touchedSampleIds.filter((sampleId): sampleId is string => typeof sampleId === 'string')
+      : []
+    await markImportedSamplesInAnalysis(supabase, companyId, touchedSampleIds)
+    const admin = createServiceRoleClient()
+    const previewId = typeof body.previewId === 'string' ? body.previewId : ''
+    if (IMPORT_ID_PATTERN.test(previewId)) {
+      await admin.storage.from(SOIL_IMPORTS_BUCKET).remove([previewPlanPath(companyId, previewId)])
+    }
+    const { error: removeError } = await admin.storage.from(SOIL_IMPORTS_BUCKET).remove([planPath])
+    if (removeError) throw new Error(`No se pudo cerrar la importación: ${removeError.message}`)
+    return NextResponse.json({
+      mode: 'finish',
+      savedResultCount: total,
+      touchedSampleCount: touchedSampleIds.length,
+    })
+  }
+
+  return NextResponse.json({ error: 'Paso de importación no reconocido' }, { status: 400 })
+}
+
+async function readImportPlan<T = PlannedSoilResult>(planPath: string): Promise<T[]> {
+  const admin = createServiceRoleClient()
+  const { data, error } = await admin.storage.from(SOIL_IMPORTS_BUCKET).download(planPath)
+  if (error || !data) throw new Error(error?.message || 'No se encontró el plan de importación')
+  const plannedResults = JSON.parse(await data.text()) as unknown
+  if (!Array.isArray(plannedResults)) throw new Error('El plan de importación no es válido')
+  return plannedResults as T[]
+}
 
 function summarizeBySample(results: { sampleId: string | null; sampleCode: string; subsampleNumber: number }[]) {
   const summaryBySampleId = new Map<
