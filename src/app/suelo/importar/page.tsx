@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, FileSpreadsheet, Loader2, Search, Upload, XCircle } from 'lucide-react'
 import DashboardLayout from '@/components/layout/DashboardLayout'
@@ -18,6 +18,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { formatSoilResultValue } from '@/lib/soil/formatResult'
+import { PREVIEW_PAGE_SIZE } from '@/lib/soil/previewPage'
 
 interface ImportIssue {
   severity: 'error' | 'warning'
@@ -54,6 +55,7 @@ interface PreviewResult {
 }
 
 interface ImportPreviewResponse {
+  previewId: string
   hasErrors: boolean
   issues: ImportIssue[]
   columnChecks: ImportColumnCheck[]
@@ -63,6 +65,9 @@ interface ImportPreviewResponse {
   newResultCount: number
   existingResultCount: number
   sampleSummaries: { sampleId: string | null; sampleCode: string; resultCount: number; subsampleCount: number }[]
+  page: number
+  pageCount: number
+  matchCount: number
   results: PreviewResult[]
 }
 
@@ -70,8 +75,6 @@ interface ClientOption {
   id: string
   name: string
 }
-
-const PREVIEW_PAGE_SIZE = 50
 
 function formatIssueLocation(issue: ImportIssue): string {
   return issue.rowNumber ? `${issue.sheetName}, fila ${issue.rowNumber}` : issue.sheetName
@@ -121,8 +124,13 @@ export default function SoilImportPage() {
   const [commitImportId, setCommitImportId] = useState<string | null>(null)
   const [resumeOffset, setResumeOffset] = useState(0)
   const [resultFilter, setResultFilter] = useState('')
+  const [appliedFilter, setAppliedFilter] = useState('')
   const [resultPage, setResultPage] = useState(1)
+  const [isPaging, setIsPaging] = useState(false)
   const [columnChecksExpanded, setColumnChecksExpanded] = useState(false)
+  const previewIdRef = useRef<string | null>(null)
+  const loadedPageKey = useRef<string | null>(null)
+  const appliedFilterRef = useRef('')
 
   useEffect(() => {
     const loadClients = async () => {
@@ -147,6 +155,7 @@ export default function SoilImportPage() {
     formData.append('sampled_at', sampledAt)
     formData.append('sampled_by', sampledBy)
     if (clientId) formData.append('client_id', clientId)
+    if (mode === 'preview' && previewIdRef.current) formData.append('previous_preview_id', previewIdRef.current)
     const response = await fetch('/api/soil/imports', { method: 'POST', body: formData })
     const data = await response.json()
     if (!response.ok) {
@@ -160,7 +169,14 @@ export default function SoilImportPage() {
     return data
   }
 
-  const postImportStep = async (body: { mode: 'chunk' | 'finish'; importId: string; offset?: number }) => {
+  const postImportStep = async (body: {
+    mode: 'chunk' | 'finish' | 'page'
+    importId?: string
+    offset?: number
+    previewId?: string
+    page?: number
+    query?: string
+  }) => {
     const response = await fetch('/api/soil/imports', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -182,7 +198,13 @@ export default function SoilImportPage() {
       if (chunk.done) break
     }
     setCommitPhase('updating')
-    const finished = await postImportStep({ mode: 'finish', importId })
+    const finished = await postImportStep({
+      mode: 'finish',
+      importId,
+      previewId: previewIdRef.current ?? undefined,
+    })
+    previewIdRef.current = null
+    loadedPageKey.current = null
     setCommitMessage(
       `Se guardaron ${finished.savedResultCount} resultados en ${finished.touchedSampleCount} muestra(s).`
     )
@@ -203,7 +225,14 @@ export default function SoilImportPage() {
     setColumnChecksExpanded(false)
     setIsPreviewing(true)
     try {
-      setPreview(await sendWorkbook('preview'))
+      const nextPreview = await sendWorkbook('preview')
+      if (!nextPreview?.previewId) throw new Error('No se pudo leer la planilla')
+      previewIdRef.current = nextPreview.previewId
+      loadedPageKey.current = `${nextPreview.previewId}|${nextPreview.page}|`
+      appliedFilterRef.current = ''
+      setAppliedFilter('')
+      setResultPage(nextPreview.page)
+      setPreview(nextPreview)
     } catch (previewError) {
       setError(previewError instanceof Error ? previewError.message : 'No se pudo leer la planilla')
     } finally {
@@ -251,23 +280,62 @@ export default function SoilImportPage() {
     }
   }
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const nextFilter = resultFilter.trim()
+      if (appliedFilterRef.current === nextFilter) return
+      appliedFilterRef.current = nextFilter
+      setAppliedFilter(nextFilter)
+      setResultPage(1)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [resultFilter])
+
+  useEffect(() => {
+    const previewId = preview?.previewId
+    if (!previewId) return
+    const requestKey = `${previewId}|${resultPage}|${appliedFilter}`
+    if (loadedPageKey.current === requestKey) return
+    let cancelled = false
+    setIsPaging(true)
+    void (async () => {
+      try {
+        const pageData = await postImportStep({
+          mode: 'page',
+          previewId,
+          page: resultPage,
+          query: appliedFilter,
+        })
+        if (cancelled) return
+        loadedPageKey.current = `${previewId}|${pageData.page}|${appliedFilter}`
+        setResultPage(pageData.page)
+        setPreview((current) =>
+          current && current.previewId === previewId
+            ? {
+                ...current,
+                results: pageData.results,
+                page: pageData.page,
+                pageCount: pageData.pageCount,
+                matchCount: pageData.matchCount,
+              }
+            : current
+        )
+      } catch (pageError) {
+        if (!cancelled) setError(pageError instanceof Error ? pageError.message : 'No se pudo cargar la página')
+      } finally {
+        if (!cancelled) setIsPaging(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [preview?.previewId, resultPage, appliedFilter])
+
   const errorIssues = preview?.issues.filter((issue) => issue.severity === 'error') ?? []
   const warningIssues = preview?.issues.filter((issue) => issue.severity === 'warning') ?? []
-  const filteredResults =
-    preview?.results.filter((result) => {
-      const query = resultFilter.trim().toLowerCase()
-      if (!query) return true
-      return (
-        result.sampleCode.toLowerCase().includes(query) ||
-        result.sheetName.toLowerCase().includes(query)
-      )
-    }) ?? []
-  const resultPageCount = Math.max(1, Math.ceil(filteredResults.length / PREVIEW_PAGE_SIZE))
-  const safeResultPage = Math.min(resultPage, resultPageCount)
-  const visibleResults = filteredResults.slice(
-    (safeResultPage - 1) * PREVIEW_PAGE_SIZE,
-    safeResultPage * PREVIEW_PAGE_SIZE
-  )
+  const matchCount = preview?.matchCount ?? 0
+  const resultPageCount = preview?.pageCount ?? 1
+  const safeResultPage = preview?.page ?? resultPage
 
   return (
     <DashboardLayout>
@@ -463,28 +531,29 @@ export default function SoilImportPage() {
               </Card>
             ) : null}
 
-            {preview.results.length > 0 ? (
+            {preview.resultCount > 0 ? (
               <Card className="overflow-hidden">
                 <div className="border-b border-gray-100 px-4 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <span className="text-sm font-medium">
                       Vista previa de resultados
-                      {preview.results.length < preview.resultCount
-                        ? ` (primeros ${preview.results.length} de ${preview.resultCount})`
-                        : ''}
+                      <span className="ml-2 text-xs font-normal text-muted-foreground">
+                        {appliedFilter
+                          ? `${formatImportCount(matchCount)} coincidencias`
+                          : `${formatImportCount(preview.resultCount)} resultados`}
+                        {isPaging ? ' · Cargando…' : ''}
+                      </span>
                     </span>
                     <div className="relative w-full sm:w-72">
                       <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                       <input
                         type="search"
                         value={resultFilter}
-                        onChange={(event) => {
-                          setResultFilter(event.target.value)
-                          setResultPage(1)
-                        }}
+                        onChange={(event) => setResultFilter(event.target.value)}
                         placeholder="Filtrar por muestra u hoja"
                         className={`${fieldClassName} pl-9`}
                         aria-label="Filtrar por muestra u hoja"
+                        disabled={isCommitting}
                       />
                     </div>
                   </div>
@@ -503,7 +572,7 @@ export default function SoilImportPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {visibleResults.map((result) => (
+                      {preview.results.map((result) => (
                         <TableRow
                           key={`${result.sheetName}-${result.rowNumber}-${result.sampleCode}-${result.subsampleNumber}-${result.analysisId}`}
                         >
@@ -525,7 +594,7 @@ export default function SoilImportPage() {
                           <TableCell className="text-muted-foreground">{resultOrigin(result)}</TableCell>
                         </TableRow>
                       ))}
-                      {filteredResults.length === 0 ? (
+                      {matchCount === 0 ? (
                         <TableRow>
                           <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                             Ningún resultado coincide con ese filtro
@@ -535,18 +604,18 @@ export default function SoilImportPage() {
                     </TableBody>
                   </Table>
                 </div>
-                {filteredResults.length > PREVIEW_PAGE_SIZE ? (
+                {matchCount > PREVIEW_PAGE_SIZE ? (
                   <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
                     <p className="text-xs text-muted-foreground">
                       Mostrando {(safeResultPage - 1) * PREVIEW_PAGE_SIZE + 1}–
-                      {Math.min(safeResultPage * PREVIEW_PAGE_SIZE, filteredResults.length)} de {filteredResults.length}
+                      {Math.min(safeResultPage * PREVIEW_PAGE_SIZE, matchCount)} de {formatImportCount(matchCount)}
                     </p>
                     <div className="flex items-center gap-2">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={safeResultPage <= 1}
+                        disabled={isPaging || safeResultPage <= 1}
                         onClick={() => setResultPage((page) => Math.max(1, page - 1))}
                       >
                         Anterior
@@ -558,7 +627,7 @@ export default function SoilImportPage() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={safeResultPage >= resultPageCount}
+                        disabled={isPaging || safeResultPage >= resultPageCount}
                         onClick={() => setResultPage((page) => Math.min(resultPageCount, page + 1))}
                       >
                         Siguiente
