@@ -222,15 +222,31 @@ export async function createImportedSoilSamples(
   return new Map((data || []).map((row) => [row.code as string, row.id as string]))
 }
 
+/** Tamaño de cada lote de soil_results. Un upsert más grande supera el statement_timeout. */
+export const SOIL_RESULT_CHUNK_SIZE = 200
+
+/** Límites del siguiente lote. offset es la cantidad ya guardada. */
+export function soilImportChunkBounds(
+  total: number,
+  offset: number,
+  chunkSize = SOIL_RESULT_CHUNK_SIZE
+): { start: number; end: number; saved: number; done: boolean } | null {
+  if (!Number.isInteger(total) || total < 0) return null
+  if (!Number.isInteger(offset) || offset < 0 || offset > total) return null
+  if (!Number.isInteger(chunkSize) || chunkSize < 1) return null
+  const end = Math.min(offset + chunkSize, total)
+  return { start: offset, end, saved: end, done: end >= total }
+}
+
 /**
- * Crea las submuestras que faltan, guarda los resultados (una fila por submuestra y análisis)
- * y recalcula el estado de cada muestra tocada.
+ * Crea las submuestras que faltan en este lote y guarda sus resultados.
+ * El upsert permite reintentar el mismo lote sin duplicar filas.
  */
-export async function commitSoilResults(
+export async function saveSoilResultChunk(
   supabase: SupabaseServerClient,
   plannedResults: PlannedSoilResult[],
   importId: string
-): Promise<{ savedResultCount: number; touchedSampleCount: number }> {
+): Promise<void> {
   const missingSubsamples = new Map<string, { sample_id: string; number: number }>()
   for (const result of plannedResults) {
     if (!result.sampleId) throw new Error(`La muestra ${result.sampleCode} no está registrada`)
@@ -254,6 +270,8 @@ export async function commitSoilResults(
     }
   }
 
+  if (plannedResults.length === 0) return
+
   const resultRows = plannedResults.map((result) => ({
     subsample_id:
       result.subsampleId ?? subsampleIdByKey.get(`${result.sampleId}|${result.subsampleNumber}`)!,
@@ -268,25 +286,25 @@ export async function commitSoilResults(
     updated_at: new Date().toISOString(),
   }))
 
-  // La policy RLS de soil_results re-evalúa por fila un EXISTS + user_has_active_vertical.
-  // Un solo upsert gigante supera el statement_timeout de Postgres en un import masivo,
-  // así que se guarda por lotes para que cada statement quede bajo el límite.
-  const RESULT_UPSERT_CHUNK_SIZE = 200
-  for (let index = 0; index < resultRows.length; index += RESULT_UPSERT_CHUNK_SIZE) {
-    const { error: resultError } = await supabase
-      .from('soil_results')
-      .upsert(resultRows.slice(index, index + RESULT_UPSERT_CHUNK_SIZE), {
-        onConflict: 'subsample_id,analysis_id',
-      })
-    if (resultError) throw new Error(resultError.message)
-  }
+  const { error: resultError } = await supabase.from('soil_results').upsert(resultRows, {
+    onConflict: 'subsample_id,analysis_id',
+  })
+  if (resultError) throw new Error(resultError.message)
+}
 
-  const touchedSampleIds = [...new Set(plannedResults.map((result) => result.sampleId).filter((sampleId): sampleId is string => !!sampleId))]
-  for (const sampleId of touchedSampleIds) {
-    await refreshSoilSampleStatus(supabase, sampleId)
-  }
-
-  return { savedResultCount: resultRows.length, touchedSampleCount: touchedSampleIds.length }
+/** Pasa a análisis las muestras que este import ya dejó con resultados. Una sola consulta. */
+export async function markImportedSamplesInAnalysis(
+  supabase: SupabaseServerClient,
+  companyId: string,
+  sampleIds: string[]
+): Promise<void> {
+  if (sampleIds.length === 0) return
+  const { error } = await supabase
+    .from('soil_samples')
+    .update({ status: 'in_analysis' })
+    .eq('company_id', companyId)
+    .in('id', sampleIds)
+  if (error) throw new Error(error.message)
 }
 
 type SampleProgressRow = {

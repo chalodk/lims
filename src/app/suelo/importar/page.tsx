@@ -71,8 +71,36 @@ interface ClientOption {
   name: string
 }
 
+const PREVIEW_PAGE_SIZE = 50
+
 function formatIssueLocation(issue: ImportIssue): string {
   return issue.rowNumber ? `${issue.sheetName}, fila ${issue.rowNumber}` : issue.sheetName
+}
+
+function readImportError(data: { error?: string; details?: string }, fallback: string): string {
+  if (data.details) return data.details
+  return data.error || fallback
+}
+
+function formatImportCount(value: number): string {
+  return value.toLocaleString('es-CL')
+}
+
+function commitStatusLabel(
+  phase: 'preparing' | 'saving' | 'updating' | 'failed',
+  importId: string | null,
+  saved: number,
+  total: number
+): string {
+  if (phase === 'preparing') return 'Preparando la planilla…'
+  if (phase === 'updating') return 'Actualizando muestras…'
+  if (phase === 'failed' && !importId) return 'No se pudo preparar la planilla'
+  if (phase === 'failed' && total > 0 && saved >= total) return 'No se pudieron actualizar las muestras'
+  return `Guardando resultados · ${formatImportCount(saved)} de ${formatImportCount(total)}`
+}
+
+function resultOrigin(result: Pick<PreviewResult, 'sheetName' | 'rowNumber'>): string {
+  return `${result.sheetName}, fila ${result.rowNumber}`
 }
 
 export default function SoilImportPage() {
@@ -87,7 +115,13 @@ export default function SoilImportPage() {
   const [isCommitting, setIsCommitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [commitMessage, setCommitMessage] = useState<string | null>(null)
+  const [commitPhase, setCommitPhase] = useState<'preparing' | 'saving' | 'updating' | 'failed' | null>(null)
+  const [commitSaved, setCommitSaved] = useState(0)
+  const [commitTotal, setCommitTotal] = useState(0)
+  const [commitImportId, setCommitImportId] = useState<string | null>(null)
+  const [resumeOffset, setResumeOffset] = useState(0)
   const [resultFilter, setResultFilter] = useState('')
+  const [resultPage, setResultPage] = useState(1)
   const [columnChecksExpanded, setColumnChecksExpanded] = useState(false)
 
   useEffect(() => {
@@ -104,7 +138,7 @@ export default function SoilImportPage() {
     void loadClients()
   }, [])
 
-  const sendWorkbook = async (mode: 'preview' | 'commit') => {
+  const sendWorkbook = async (mode: 'preview' | 'prepare') => {
     if (!selectedFile) return null
     const formData = new FormData()
     formData.append('file', selectedFile)
@@ -118,10 +152,46 @@ export default function SoilImportPage() {
     if (!response.ok) {
       const firstIssue = (data.issues as ImportIssue[] | undefined)?.[0]
       throw new Error(
-        firstIssue ? `${data.error}. ${formatIssueLocation(firstIssue)}: ${firstIssue.message}` : data.error
+        firstIssue
+          ? `${data.error}. ${formatIssueLocation(firstIssue)}: ${firstIssue.message}`
+          : readImportError(data, 'No se pudo leer la planilla')
       )
     }
     return data
+  }
+
+  const postImportStep = async (body: { mode: 'chunk' | 'finish'; importId: string; offset?: number }) => {
+    const response = await fetch('/api/soil/imports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(readImportError(data, 'No se pudo guardar'))
+    return data
+  }
+
+  const saveFrom = async (importId: string, offset: number, total: number) => {
+    setCommitPhase('saving')
+    let cursor = offset
+    while (cursor < total) {
+      const chunk = await postImportStep({ mode: 'chunk', importId, offset: cursor })
+      cursor = chunk.saved
+      setCommitSaved(chunk.saved)
+      setResumeOffset(chunk.saved)
+      if (chunk.done) break
+    }
+    setCommitPhase('updating')
+    const finished = await postImportStep({ mode: 'finish', importId })
+    setCommitMessage(
+      `Se guardaron ${finished.savedResultCount} resultados en ${finished.touchedSampleCount} muestra(s).`
+    )
+    setPreview(null)
+    setSelectedFile(null)
+    setCommitPhase(null)
+    setCommitImportId(null)
+    setCommitSaved(0)
+    setResumeOffset(0)
   }
 
   const handlePreview = async () => {
@@ -129,6 +199,7 @@ export default function SoilImportPage() {
     setCommitMessage(null)
     setPreview(null)
     setResultFilter('')
+    setResultPage(1)
     setColumnChecksExpanded(false)
     setIsPreviewing(true)
     try {
@@ -142,15 +213,38 @@ export default function SoilImportPage() {
 
   const handleCommit = async () => {
     setError(null)
+    setCommitMessage(null)
+    setIsCommitting(true)
+    setCommitPhase('preparing')
+    setCommitSaved(0)
+    setCommitTotal(preview?.resultCount ?? 0)
+    setCommitImportId(null)
+    setResumeOffset(0)
+    try {
+      const prepared = await sendWorkbook('prepare')
+      if (!prepared?.importId) throw new Error('No se pudo preparar la planilla')
+      setCommitImportId(prepared.importId)
+      setCommitTotal(prepared.total)
+      await saveFrom(prepared.importId, 0, prepared.total)
+    } catch (commitError) {
+      setCommitPhase('failed')
+      setError(commitError instanceof Error ? commitError.message : 'No se pudo guardar')
+    } finally {
+      setIsCommitting(false)
+    }
+  }
+
+  const retryCommit = async () => {
+    if (!commitImportId) {
+      await handleCommit()
+      return
+    }
+    setError(null)
     setIsCommitting(true)
     try {
-      const commitResult = await sendWorkbook('commit')
-      setCommitMessage(
-        `Se guardaron ${commitResult.savedResultCount} resultados en ${commitResult.touchedSampleCount} muestra(s).`
-      )
-      setPreview(null)
-      setSelectedFile(null)
+      await saveFrom(commitImportId, resumeOffset, commitTotal)
     } catch (commitError) {
+      setCommitPhase('failed')
       setError(commitError instanceof Error ? commitError.message : 'No se pudo guardar')
     } finally {
       setIsCommitting(false)
@@ -162,8 +256,18 @@ export default function SoilImportPage() {
   const filteredResults =
     preview?.results.filter((result) => {
       const query = resultFilter.trim().toLowerCase()
-      return !query || result.sampleCode.toLowerCase().includes(query)
+      if (!query) return true
+      return (
+        result.sampleCode.toLowerCase().includes(query) ||
+        result.sheetName.toLowerCase().includes(query)
+      )
     }) ?? []
+  const resultPageCount = Math.max(1, Math.ceil(filteredResults.length / PREVIEW_PAGE_SIZE))
+  const safeResultPage = Math.min(resultPage, resultPageCount)
+  const visibleResults = filteredResults.slice(
+    (safeResultPage - 1) * PREVIEW_PAGE_SIZE,
+    safeResultPage * PREVIEW_PAGE_SIZE
+  )
 
   return (
     <DashboardLayout>
@@ -193,11 +297,16 @@ export default function SoilImportPage() {
               setSelectedFile(event.target.files?.[0] ?? null)
               setPreview(null)
               setCommitMessage(null)
+              setCommitPhase(null)
+              setCommitImportId(null)
+              setCommitSaved(0)
+              setResumeOffset(0)
             }}
+            disabled={isCommitting}
             className="text-sm"
             aria-label="Planilla de resultados"
           />
-          <Button type="button" onClick={() => void handlePreview()} disabled={!selectedFile || isPreviewing} className="gap-1">
+          <Button type="button" onClick={() => void handlePreview()} disabled={!selectedFile || isPreviewing || isCommitting} className="gap-1">
             {isPreviewing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
             Revisar planilla
           </Button>
@@ -234,85 +343,12 @@ export default function SoilImportPage() {
               <IssueList title="Advertencias" issues={warningIssues} tone="warning" />
             ) : null}
 
-            {preview.results.length > 0 ? (
-              <Card className="overflow-hidden">
-                <div className="border-b border-gray-100 px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="text-sm font-medium">
-                      Vista previa de resultados
-                      {preview.results.length < preview.resultCount
-                        ? ` (primeros ${preview.results.length} de ${preview.resultCount})`
-                        : ''}
-                    </span>
-                    <div className="relative w-full sm:w-64">
-                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                      <input
-                        type="search"
-                        value={resultFilter}
-                        onChange={(event) => setResultFilter(event.target.value)}
-                        placeholder="Filtrar por muestra"
-                        className={`${fieldClassName} pl-9`}
-                        aria-label="Filtrar por muestra"
-                      />
-                    </div>
-                  </div>
-                </div>
-                <div className="max-h-[28rem] overflow-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Muestra</TableHead>
-                        <TableHead>Submuestra</TableHead>
-                        <TableHead>Análisis</TableHead>
-                        <TableHead>Valor</TableHead>
-                        <TableHead>Unidad</TableHead>
-                        <TableHead>Base</TableHead>
-                        <TableHead>Origen</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {filteredResults.map((result) => (
-                        <TableRow key={`${result.sampleCode}-${result.subsampleNumber}-${result.analysisId}`}>
-                          <TableCell>{result.sampleCode}</TableCell>
-                          <TableCell>{result.subsampleNumber}</TableCell>
-                          <TableCell>
-                            {result.analysisTitle}
-                            {result.alreadyExists ? (
-                              <span className="block text-xs text-amber-700">Se actualizará</span>
-                            ) : result.createsSample ? (
-                              <span className="block text-xs text-muted-foreground">Muestra nueva</span>
-                            ) : (
-                              <span className="block text-xs text-green-700">Nuevo</span>
-                            )}
-                          </TableCell>
-                          <TableCell title={`Celda: ${result.rawValue}`}>{formatSoilResultValue(result)}</TableCell>
-                          <TableCell>{result.unit ?? '—'}</TableCell>
-                          <TableCell>{result.basis ?? '—'}</TableCell>
-                          <TableCell className="text-muted-foreground">
-                            {result.sheetName}, fila {result.rowNumber}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                      {filteredResults.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
-                            Ningún resultado coincide con esa muestra
-                          </TableCell>
-                        </TableRow>
-                      ) : null}
-                    </TableBody>
-                  </Table>
-                </div>
-              </Card>
-            ) : null}
-
             {preview.newSampleCodes.length > 0 ? (
               <Card className="space-y-3 p-4 text-sm">
                 <p className="font-medium">
                   Estas muestras no existen y se van a crear ({preview.newSampleCodes.length}). El cliente se
                   asigna solo a ellas; las que ya estaban registradas no cambian.
                 </p>
-                <p className="break-words text-muted-foreground">{preview.newSampleCodes.join(', ')}</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label htmlFor="import-client">Cliente de las muestras nuevas</Label>
@@ -321,6 +357,7 @@ export default function SoilImportPage() {
                       value={clientId}
                       onChange={(event) => setClientId(event.target.value)}
                       className={fieldClassName}
+                      disabled={isCommitting}
                       required
                     >
                       <option value="">Selecciona un cliente</option>
@@ -338,6 +375,7 @@ export default function SoilImportPage() {
                       value={sampledBy}
                       onChange={(event) => setSampledBy(event.target.value as SoilSampledBy)}
                       className={fieldClassName}
+                      disabled={isCommitting}
                       required
                     >
                       <option value="client">{SOIL_SAMPLED_BY_LABELS.client}</option>
@@ -352,6 +390,7 @@ export default function SoilImportPage() {
                       value={receivedAt}
                       onChange={(event) => setReceivedAt(event.target.value)}
                       className={fieldClassName}
+                      disabled={isCommitting}
                       required
                     />
                   </div>
@@ -363,10 +402,170 @@ export default function SoilImportPage() {
                       value={sampledAt}
                       onChange={(event) => setSampledAt(event.target.value)}
                       className={fieldClassName}
+                      disabled={isCommitting}
                       required
                     />
                   </div>
                 </div>
+              </Card>
+            ) : null}
+
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                onClick={() => void (commitPhase === 'failed' ? retryCommit() : handleCommit())}
+                disabled={
+                  isCommitting ||
+                  (commitPhase !== 'failed' &&
+                    (preview.resultCount === 0 ||
+                      (preview.newSampleCodes.length > 0 && (!clientId || !receivedAt || !sampledAt || !sampledBy))))
+                }
+                className="gap-1"
+              >
+                {isCommitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+                {commitPhase === 'failed'
+                  ? 'Reintentar'
+                  : preview.newResultCount === 0
+                    ? `Actualizar ${preview.existingResultCount} resultados`
+                    : `Guardar ${preview.newResultCount} resultados nuevos`}
+              </Button>
+            </div>
+
+            {commitPhase ? (
+              <Card className="space-y-3 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span className="font-medium">{commitStatusLabel(commitPhase, commitImportId, commitSaved, commitTotal)}</span>
+                  {commitPhase === 'saving' || (commitPhase === 'failed' && commitImportId) ? (
+                    <span className="text-muted-foreground">
+                      {commitTotal === 0 ? 0 : Math.round((commitSaved / commitTotal) * 100)}%
+                    </span>
+                  ) : null}
+                </div>
+                {commitPhase === 'saving' || (commitPhase === 'failed' && commitImportId) ? (
+                  <div
+                    className="h-2 overflow-hidden rounded-full bg-muted"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={commitTotal}
+                    aria-valuenow={commitSaved}
+                    aria-label="Resultados guardados"
+                  >
+                    <div
+                      className="h-full bg-primary transition-all"
+                      style={{ width: `${commitTotal === 0 ? 0 : Math.min(100, (commitSaved / commitTotal) * 100)}%` }}
+                    />
+                  </div>
+                ) : commitPhase === 'failed' ? null : (
+                  <div className="h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    <div className="h-full w-full animate-pulse bg-primary/40" />
+                  </div>
+                )}
+              </Card>
+            ) : null}
+
+            {preview.results.length > 0 ? (
+              <Card className="overflow-hidden">
+                <div className="border-b border-gray-100 px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-sm font-medium">
+                      Vista previa de resultados
+                      {preview.results.length < preview.resultCount
+                        ? ` (primeros ${preview.results.length} de ${preview.resultCount})`
+                        : ''}
+                    </span>
+                    <div className="relative w-full sm:w-72">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        type="search"
+                        value={resultFilter}
+                        onChange={(event) => {
+                          setResultFilter(event.target.value)
+                          setResultPage(1)
+                        }}
+                        placeholder="Filtrar por muestra u hoja"
+                        className={`${fieldClassName} pl-9`}
+                        aria-label="Filtrar por muestra u hoja"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Muestra</TableHead>
+                        <TableHead>Submuestra</TableHead>
+                        <TableHead>Análisis</TableHead>
+                        <TableHead>Valor</TableHead>
+                        <TableHead>Unidad</TableHead>
+                        <TableHead>Base</TableHead>
+                        <TableHead>Origen</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {visibleResults.map((result) => (
+                        <TableRow
+                          key={`${result.sheetName}-${result.rowNumber}-${result.sampleCode}-${result.subsampleNumber}-${result.analysisId}`}
+                        >
+                          <TableCell>{result.sampleCode}</TableCell>
+                          <TableCell>{result.subsampleNumber}</TableCell>
+                          <TableCell>
+                            {result.analysisTitle}
+                            {result.alreadyExists ? (
+                              <span className="block text-xs text-amber-700">Se actualizará</span>
+                            ) : result.createsSample ? (
+                              <span className="block text-xs text-muted-foreground">Muestra nueva</span>
+                            ) : (
+                              <span className="block text-xs text-green-700">Nuevo</span>
+                            )}
+                          </TableCell>
+                          <TableCell title={`Celda: ${result.rawValue}`}>{formatSoilResultValue(result)}</TableCell>
+                          <TableCell>{result.unit ?? '—'}</TableCell>
+                          <TableCell>{result.basis ?? '—'}</TableCell>
+                          <TableCell className="text-muted-foreground">{resultOrigin(result)}</TableCell>
+                        </TableRow>
+                      ))}
+                      {filteredResults.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                            Ningún resultado coincide con ese filtro
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                    </TableBody>
+                  </Table>
+                </div>
+                {filteredResults.length > PREVIEW_PAGE_SIZE ? (
+                  <div className="flex flex-col gap-3 border-t border-gray-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-xs text-muted-foreground">
+                      Mostrando {(safeResultPage - 1) * PREVIEW_PAGE_SIZE + 1}–
+                      {Math.min(safeResultPage * PREVIEW_PAGE_SIZE, filteredResults.length)} de {filteredResults.length}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safeResultPage <= 1}
+                        onClick={() => setResultPage((page) => Math.max(1, page - 1))}
+                      >
+                        Anterior
+                      </Button>
+                      <span className="text-xs text-muted-foreground">
+                        Página {safeResultPage} de {resultPageCount}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safeResultPage >= resultPageCount}
+                        onClick={() => setResultPage((page) => Math.min(resultPageCount, page + 1))}
+                      >
+                        Siguiente
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </Card>
             ) : null}
 
@@ -410,24 +609,6 @@ export default function SoilImportPage() {
                 ) : null}
               </Card>
             ) : null}
-
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                onClick={() => void handleCommit()}
-                disabled={
-                  preview.resultCount === 0 ||
-                  isCommitting ||
-                  (preview.newSampleCodes.length > 0 && (!clientId || !receivedAt || !sampledAt || !sampledBy))
-                }
-                className="gap-1"
-              >
-                {isCommitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
-                {preview.newResultCount === 0
-                  ? `Actualizar ${preview.existingResultCount} resultados`
-                  : `Guardar ${preview.newResultCount} resultados nuevos`}
-              </Button>
-            </div>
           </>
         ) : null}
       </div>
