@@ -1,7 +1,7 @@
 'use client'
 
 import Image from 'next/image'
-import { Fraunces } from 'next/font/google'
+import localFont from 'next/font/local'
 import {
   ArrowRight,
   ClipboardList,
@@ -15,9 +15,12 @@ import { LIMS_LOGO_URL } from '@/lib/branding/hostBranding'
 import { usePasswordLogin } from '@/hooks/usePasswordLogin'
 import { cn } from '@/lib/utils'
 
-const displayFont = Fraunces({
-  subsets: ['latin'],
-  weight: ['500', '600'],
+// Google sirve Fraunces a veces como /l/font?kit=…, sin extensión.
+// next/font 15.5 lee esa URL con un regex y el build revienta. El archivo local evita esa petición.
+const displayFont = localFont({
+  src: '../../fonts/Fraunces-latin-500.woff2',
+  weight: '500',
+  display: 'swap',
 })
 
 const CONTACT_WHATSAPP_URL =
